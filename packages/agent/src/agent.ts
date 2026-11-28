@@ -1036,12 +1036,16 @@ const HELD_STEP = /\b(?:pay|payment|checkout|check out|place (?:an |the )?order|
  * named and never opened, and the run ended partly done; the one that listed them was among the four.
  */
 export function uncheckedOptions(text: string): string | null {
-  for (const s of text.split(/(?<=[.!?])\s+|\n+/)) {
+  // Sentences, never cut after an abbreviation's stop ("Other chana (e.g. A, B) were not opened").
+  for (const s of text.split(/(?<=[.!?])(?<!\b(?:e\.g|i\.e|etc|vs|approx|incl|cf|no)\.)\s+|\n+/i)) {
     if (s.length > 400 || HELD_STEP.test(s)) continue;
     const m = NOT_OPENED.exec(s);
     if (!m) continue;
     const after = s.slice(m.index + m[0].length);
-    const listed = (after.match(/,|\s(?:or|and)\s/g) ?? []).length >= 2;
+    // A list after it names what was not opened only in the active form ("did not check A, B, or C"); after a passive one
+    // it is the next clause ("Cart fees were not checked, and the order was not placed": 3 of 140 real checks).
+    const active = /^(?:did|have|has|not yet)\b|^(?:did|have|has)n/i.test(m[0]);
+    const listed = active && (after.match(/,|\s(?:or|and)\s/g) ?? []).length >= 2;
     const own = () => s.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "");
     if (listed || OPTION_WORDS.test(s)) return own();
     // The names before it, in its own clause, with a plural verb: "Pro Nature Dal and Radhe Chana were not checked"
