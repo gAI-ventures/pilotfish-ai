@@ -1014,6 +1014,19 @@ export function drawnText(snap: Snapshot): string {
   return out.join("\n");
 }
 
+/**
+ * Tool-call markup a model wrote as text instead of calling the tool: an invoke, parameter or function-calls tag, with or
+ * without a namespace. 29 Nov, a cart run: a turn of narration ended in thirty-odd written-out calls (a note, a
+ * navigate, "done … Placeholder, ignore", ask_user "placeholder" over and over), none of which ran, and the session's
+ * activity feed showed them as the agent's words.
+ */
+export const TOOL_MARKUP = /<\/?(?:[a-z]+:)?(?:invoke|parameter|function_calls|function_results|tool_use|tool_call)\b/i;
+/** The model's words before any tool-call markup it wrote as text (`TOOL_MARKUP`), trimmed: "" when nothing comes first. */
+export function narration(text: string): string {
+  const m = TOOL_MARKUP.exec(text);
+  return (m ? text.slice(0, m.index) : text).trim();
+}
+
 /** Words of a place too common to tell one place from another (`placeShown`). */
 const PLACE_COMMON = new Set("home work office address flat house road street lane near main cross block floor tower apartment apartments layout colony nagar sector phase india bengaluru bangalore city area".split(" "));
 /** A page's line saying where it delivers, with what follows it: "10 mins Delivery to shreyas comforts, 264, …". */
@@ -2114,7 +2127,9 @@ export class Agent {
       this.trackUsage(response);
 
       for (const block of response.content) {
-        if (block.type === "text" && block.text.trim()) this.opts.onStep?.({ type: "text", text: block.text });
+        // The model's words, without tool calls it wrote out as text (they never run, and read as markup in the feed).
+        const said = block.type === "text" ? narration(block.text) : "";
+        if (said) this.opts.onStep?.({ type: "text", text: said });
         if (block.type === "thinking" && block.thinking) this.opts.onStep?.({ type: "thinking", text: block.thinking });
       }
 
@@ -2132,6 +2147,14 @@ export class Agent {
         // Model ended its turn with prose only. Ask it to use done() explicitly, once.
         if (response.stop_reason === "end_turn") {
           const text = response.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("\n");
+          // Tool calls written out as text: none of them ran, and the text is no answer. Said once; a second such turn
+          // in a row ends the leg as prose does.
+          if (TOOL_MARKUP.test(text)) {
+            if (this.recentActions.at(-1) === "__markup__") return done({ success: false, result: narration(text) || "No result reported.", steps: step, stopReason: "error", error: "Model wrote tool calls as text" });
+            this.recentActions.push("__markup__");
+            messages.push({ role: "user", content: [{ type: "text", text: "Your last turn wrote tool calls out as text, so none of them ran. Make each call as a tool call, one action at a time." }] });
+            continue;
+          }
           // An orchestrated leg's answer in prose: its check verifies it, so another turn just to call
           // done costs 3 s and a cache write for nothing.
           if (this.opts.proseIsDone && proseAnswer(text, { steps: step, gated: !!this.opts.control?.gated, task })) {
