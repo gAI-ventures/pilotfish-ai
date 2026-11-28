@@ -1042,7 +1042,34 @@ export function uncheckedOptions(text: string): string | null {
     if (!m) continue;
     const after = s.slice(m.index + m[0].length);
     const listed = (after.match(/,|\s(?:or|and)\s/g) ?? []).length >= 2;
-    if (listed || OPTION_WORDS.test(s)) return s.trim();
+    const own = () => s.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "");
+    if (listed || OPTION_WORDS.test(s)) return own();
+    // The names before it, in its own clause, with a plural verb: "Pro Nature Dal and Radhe Chana were not checked"
+    // (28 Nov re-run); never "…, so it is excluded; its value was not checked".
+    const clause = s.slice(0, m.index).split(/[;:]/).at(-1) ?? "";
+    if (/\b(?:were|are|remain(?:ed)?)\s+$/i.test(clause) && /,|\s(?:or|and)\s/.test(clause)) return own();
+  }
+  return null;
+}
+
+/** Words that say nothing of which item a sentence is about (`uncheckedFor`). */
+const ITEM_NEUTRAL = new Set("cart carts item items page pages product products option options listing listings result results every each other remaining shown show shows listed list report reported check checked open opened with that this only from were have into them they their there what which also more none them than then".split(" "));
+const itemWords = (s: string) => new Set((s.toLowerCase().match(/[a-z][a-z'’]{3,}/g) ?? []).filter((w) => !ITEM_NEUTRAL.has(w)).map((w) => w.replace(/(?:es|s)$/, "").slice(0, 7)));
+
+/**
+ * `uncheckedOptions` for an item that is not done: the sentence naming options never opened, when its line, or the
+ * heading over it, shares a word with one of `unmet` (an item not met, with its evidence). 28 Nov re-run: "Pro Nature
+ * Dal and Radhe Chana were not checked" sat under the chana, which was already in the cart; what was missing was the
+ * drink, and opening more chana could only have added a second pack.
+ */
+export function uncheckedFor(answer: string, unmet: readonly string[]): string | null {
+  const want = itemWords(unmet.join(" "));
+  const lines = answer.split("\n");
+  for (const [i, line] of lines.entries()) {
+    const s = uncheckedOptions(line);
+    if (!s) continue;
+    const heading = lines.slice(0, i).reverse().find((l) => /^\s*(?:#{1,6}\s|\*\*[^*]+\*\*:?\s*$)|:\s*\**\s*$/.test(l)) ?? "";
+    for (const w of itemWords(`${line} ${heading}`)) if (want.has(w)) return s;
   }
   return null;
 }
@@ -1911,7 +1938,7 @@ export class Agent {
     const line = uncheckedOptions(String(input["result"] ?? ""));
     if (!line) return "";
     this.shared.optionsSent = true;
-    return `Not yet: your result names options you did not open ("${this.secrets.scrub(line).slice(0, 240)}"), and ${left} of your steps are left. Open them in turn, the likeliest first, and check each against what the task requires; take the first that meets every requirement and finish the task with it. Only when none does, call done(success=false) again saying what each one showed.`;
+    return `Not yet: your result names options you did not open ("${this.secrets.scrub(line).slice(0, 240)}"), and ${left} of your steps are left. Open them in turn, the likeliest first, and check each against what the task requires; take the first that meets every requirement and finish the task with it. If what they were for is already done (in the cart, chosen or answered), call done again as you had it and add nothing. Only when none does, call done(success=false) again saying what each one showed.`;
   }
 
   private askPersonNote(input: Record<string, unknown>): string {

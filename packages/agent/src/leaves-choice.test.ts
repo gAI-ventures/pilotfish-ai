@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { LEAVES_CHOICE, uncheckedOptions } from "./agent.js";
+import { LEAVES_CHOICE, uncheckedFor, uncheckedOptions } from "./agent.js";
+
+describe("uncheckedFor: options left unopened for an item still not done (28 Nov re-run)", () => {
+  const first = "**Plain roasted chana: not added**\n- Brand A, 500 g: no ingredients list on the page.\n- I did not check Brand E, Brand F, Brand G, or Brand H. The pages I opened never show ingredients, so I did not add any chana rather than guess.";
+  const rerun = "Cart: Brand G Roasted Chana 405 g, ingredients Roasted Bengal Gram (95%), salt.\nSearch results I rejected:\n- Brand A Roasted Gram Split and Brand B Roasted Dal: no ingredients list is shown on either page. Brand C Organic Roasted Channa Dal and Brand D Chana were not checked.";
+  const chanaUnmet = ["The cart contains one plain roasted chana pack of 150-500 g whose ingredients are only chana/Bengal gram No chana in cart; no ingredients list on any page read"];
+  const drinkUnmet = ["Cart contains the drink (single cans, 300 ml preferred) at quantity 2 Drink 330 ml qty 2 marked '1 item unavailable', price 0"];
+  it("the item they were for is not done: found", () => expect(uncheckedFor(first, chanaUnmet)).toBe("I did not check Brand E, Brand F, Brand G, or Brand H."));
+  it("the item they were for is done and another is missing: none", () => expect(uncheckedFor(rerun, drinkUnmet)).toBeNull());
+  it("the names before the verb count (passive)", () => expect(uncheckedOptions("Brand C Organic Roasted Channa Dal and Brand D Chana were not checked.")).toBe("Brand C Organic Roasted Channa Dal and Brand D Chana were not checked."));
+  it("one name before a passive verb is no list", () => expect(uncheckedOptions("The payment page was not opened.")).toBeNull());
+});
 
 // Results, labelled: does a sentence name options the run did not open (uncheckedNote, OPTIONS_LEG)?
 const UNOPENED: string[] = [
