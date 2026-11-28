@@ -1016,9 +1016,35 @@ export interface RunShared {
   answeredAt: number;
   /** `askPersonNote` was given (once a run). */
   askSent: boolean;
+  /** `uncheckedNote` was given (once a run). */
+  optionsSent?: boolean;
 }
 export function newRunShared(): RunShared {
-  return { signedIn: new Set(), answeredAt: 0, askSent: false };
+  return { signedIn: new Set(), answeredAt: 0, askSent: false, optionsSent: false };
+}
+/** Steps a leg must have left to open the options its result named but did not check (`uncheckedNote`). */
+export const OPTIONS_STEPS = 6;
+const NOT_OPENED = /\b(?:(?:did ?n['’]?t|did not|have ?n['’]?t|have not|has ?n['’]?t|has not|not yet)\s+(?:check(?:ed)?|open(?:ed)?|look(?:ed)? (?:at|into)|tr(?:y|ied)|visit(?:ed)?|inspect(?:ed)?|get to|got to|go(?:ne)? through)\b|(?:not|never) (?:checked|opened|visited|inspected|tried|looked at)\b|unchecked\b|unopened\b)/i;
+const OPTION_WORDS = /\b(?:other|remaining|rest of the|more|further)\s+(?:\w+\s+)?(?:candidates|options|products|results|listings|items|packs|brands|sellers|stores|shops|hotels|flights|offers|variants|models|choices|pages|links)\b/i;
+/** A step the task holds back or the person's: never one to send a run to "try" (I did not open the payment page). */
+const HELD_STEP = /\b(?:pay|payment|checkout|check out|place (?:an |the )?order|submit|purchase|book(?:ing)?|sign[ -]?up|create (?:an )?account)\b/i;
+/**
+ * The sentence of a result that names options it did not open or check, or null: "I did not check Brand E, Brand F,
+ * Brand G, or Brand H", "the other three listings were not opened". A not-opened phrase with a list of two or more
+ * names after it, or with other/remaining options; never a sentence about a step the task holds back (paying,
+ * ordering, submitting, signing up). 28 Nov, a cart run: four products checked for an ingredients list, four more
+ * named and never opened, and the run ended partly done; the one that listed them was among the four.
+ */
+export function uncheckedOptions(text: string): string | null {
+  for (const s of text.split(/(?<=[.!?])\s+|\n+/)) {
+    if (s.length > 400 || HELD_STEP.test(s)) continue;
+    const m = NOT_OPENED.exec(s);
+    if (!m) continue;
+    const after = s.slice(m.index + m[0].length);
+    const listed = (after.match(/,|\s(?:or|and)\s/g) ?? []).length >= 2;
+    if (listed || OPTION_WORDS.test(s)) return s.trim();
+  }
+  return null;
 }
 /** How recent the person's last answer must be for a choice left to them to be asked in the run (`askPersonNote`). */
 export const ASK_WINDOW_MS = 10 * 60_000;
@@ -1878,6 +1904,16 @@ export class Agent {
    * run: the person answered four questions, then the run ended partly done with "choose whether to add one of the plain
    * packs above" in its report, a question it could have asked them while the cart was open.
    */
+  private uncheckedNote(input: Record<string, unknown>): string {
+    if (input["success"] !== false || this.shared.optionsSent) return "";
+    const left = Math.min((this.opts.maxSteps ?? 50) + (this.budgetExtended ? 10 : 0), this.stepCap) - this.liveStep;
+    if (!(left >= OPTIONS_STEPS)) return "";
+    const line = uncheckedOptions(String(input["result"] ?? ""));
+    if (!line) return "";
+    this.shared.optionsSent = true;
+    return `Not yet: your result names options you did not open ("${this.secrets.scrub(line).slice(0, 240)}"), and ${left} of your steps are left. Open them in turn, the likeliest first, and check each against what the task requires; take the first that meets every requirement and finish the task with it. Only when none does, call done(success=false) again saying what each one showed.`;
+  }
+
   private askPersonNote(input: Record<string, unknown>): string {
     if (input["success"] !== false || this.shared.askSent) return "";
     if (!this.shared.answeredAt || Date.now() - this.shared.answeredAt > ASK_WINDOW_MS) return "";
@@ -2047,7 +2083,7 @@ export class Agent {
             // any flights on those dates" skipped both (27 Nov review).
             const success = !proseGaveUp(result);
             if (!success) {
-              const keepGoing = this.askPersonNote({ success: false, result }) || this.keepGoingNote({ success: false, result });
+              const keepGoing = this.uncheckedNote({ success: false, result }) || this.askPersonNote({ success: false, result }) || this.keepGoingNote({ success: false, result });
               if (keepGoing) {
                 messages.push({ role: "user", content: [{ type: "text", text: keepGoing }] });
                 continue;
@@ -4099,8 +4135,9 @@ export class Agent {
           // A held download or the traffic limit is being put to the person: their answer comes first.
           if (this.opts.control?.gated) return refusal("Not yet: something is being checked with the person (a held download or the traffic limit). Their answer comes at your next turn; finish after it.");
           // Giving up with most of the leg's steps unused and nothing named that stopped it: sent back once to carry on.
-          // A choice left to the person while they are there: asked now, once a run, before the rest.
-          const keepGoing = this.askPersonNote(input) || this.keepGoingNote(input);
+          // Options named and never opened: opened first; then a choice left to the person while they are there, asked
+          // now; each once a run, before the rest.
+          const keepGoing = this.uncheckedNote(input) || this.askPersonNote(input) || this.keepGoingNote(input);
           if (keepGoing) return refusal(keepGoing);
           let data: Record<string, unknown> | undefined;
           if (typeof input["data_json"] === "string" && input["data_json"].trim()) {

@@ -1,5 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { LEAVES_CHOICE } from "./agent.js";
+import { LEAVES_CHOICE, uncheckedOptions } from "./agent.js";
+
+// Results, labelled: does a sentence name options the run did not open (uncheckedNote, OPTIONS_LEG)?
+const UNOPENED: string[] = [
+  "I did not check Brand E, Brand F, Brand G, or Brand H.",
+  "The other three listings were not opened.",
+  "I didn't open the remaining candidates.",
+  "I haven't looked at Hotel A, Hotel B and Hotel C yet.",
+  "Not yet checked: Brand X, Brand Y, Brand Z.",
+  "I did not get to the other sellers on page 2.",
+  "Results 6-10 were never opened, and two more pages of results remain.",
+];
+const OPENED_OR_HELD: string[] = [
+  "I did not open the payment page, as asked.",
+  "I did not check out or place an order, as asked.",
+  "I could not verify the ingredients for Brand A, Brand B or Brand C.",
+  "I did not try again.",
+  "Nothing was removed from the cart, and no membership, tip or extras were added.",
+  "I checked Brand A, Brand B, Brand C and Brand D; none lists ingredients.",
+  "The site did not open the map, so I used the list.",
+  "I did not sign up, create an account, or reset a password.",
+];
+describe("uncheckedOptions", () => {
+  it.each(UNOPENED)("names options left unopened: %s", (s) => expect(uncheckedOptions(`Cart built. ${s} Nothing ordered.`)).toBe(s));
+  it.each(OPENED_OR_HELD)("does not: %s", (s) => expect(uncheckedOptions(s)).toBeNull());
+});
 import { SecretBroker, digitsShown } from "./secrets.js";
 
 // done(success=false) results, labelled: does the result leave the person a decision the run could ask them while they
