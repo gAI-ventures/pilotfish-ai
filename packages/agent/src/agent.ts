@@ -424,6 +424,11 @@ export interface AgentOptions {
    * starts). Then the first search waits until the run has set the site's delivery address or location (`placeGate`).
    */
   placeFirst?: () => boolean;
+  /**
+   * The place the run is for, as the start-context step read it ("Shreyas PG", "Koramangala, Bengaluru"; read when
+   * asked). A page whose delivery line names it ("Delivery to …", "Delivering to …") has the place set (`placeShown`).
+   */
+  placeName?: () => string | undefined;
   /** Where the place's state is kept: one object for a run's executors, so a place set by one leg holds for the next. */
   placeState?: { set: boolean; held: number };
   /** What a run's executors share about the person and its sign-ins (`RunShared`): one object, so a later leg knows. */
@@ -1007,6 +1012,28 @@ export function drawnText(snap: Snapshot): string {
     for (const o of n.options ?? []) if (o.selected) out.push(o.label);
   }
   return out.join("\n");
+}
+
+/** Words of a place too common to tell one place from another (`placeShown`). */
+const PLACE_COMMON = new Set("home work office address flat house road street lane near main cross block floor tower apartment apartments layout colony nagar sector phase india bengaluru bangalore city area".split(" "));
+/** A page's line saying where it delivers, with what follows it: "10 mins Delivery to shreyas comforts, 264, …". */
+// What follows is the rest of its line, or the next element's line when "Delivery to" and the address are drawn apart;
+// never further (a saved-address list under the header named the run's place while the site delivered elsewhere).
+const DELIVERY_LINE = /\b(?:deliver(?:y|ing)?\s+(?:to|at)|delivering\s+to|delivery\s+(?:address|location)|deliver\s+to)\s*[:\-–]?\s*([^\n]{0,120})/gi;
+/**
+ * Whether the page's drawn text shows a delivery line naming `place` (a distinctive word of it, four letters or more,
+ * after "Delivery to"/"Delivering to"): the site is set to the run's place. Never a saved-address list with "Deliver
+ * here" after each entry (the name comes before the words), nor a place with no distinctive word ("Home", "PG").
+ */
+export function placeShown(snap: Snapshot | null | undefined, place: string | undefined): boolean {
+  if (!snap || !place) return false;
+  const words = (place.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !PLACE_COMMON.has(w));
+  if (!words.length) return false;
+  for (const m of drawnText(snap).matchAll(DELIVERY_LINE)) {
+    const after = m[1]!.toLowerCase();
+    if (words.some((w) => new RegExp(`\\b${w}`).test(after))) return true;
+  }
+  return false;
 }
 
 /** What a run's executors share (`AgentOptions.runShared`): sites signed in, the person's last answer, the one choice asked. */
@@ -3324,6 +3351,12 @@ export class Agent {
   private placeGate(name: ToolName, input: Record<string, unknown>): string | null {
     if (this.place.set || this.place.held >= 2 || !this.opts.placeFirst?.()) return null;
     if (!this.searches(name, input)) return null;
+    // The page itself says it delivers to the run's place: set, noted or not (28 Nov: three runs of four were held after
+    // the place was set, the model having said so rather than noted it; one redid the place and ran out of steps).
+    if (placeShown(this.turnSnapshot ?? this.lastSnapshot, this.opts.placeName?.())) {
+      this.place.set = true;
+      return null;
+    }
     this.place.held++;
     return (
       "Not yet: this site works by place, and its delivery address or location is not set for this run. Set it first, then search: " +

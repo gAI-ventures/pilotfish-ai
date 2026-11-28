@@ -20,6 +20,10 @@ describe("failureLines", () => {
     ].join("\n");
     expect(failureLines(page)).toEqual([]);
   });
+  it("reads \"something's not right\" as the site's message, never a shop's footer offering help (28 Nov)", () => {
+    expect(failureLines(["Oops, something's not right", "Something isn’t working", "Sorry, something is not right. Please refresh."].join("\n"))).toEqual(["oops, something's not right", "something isn’t working", "sorry, something is not right. please refresh."]);
+    expect(failureLines(["If something isn't right with your order, contact us", "Tell us if something's not right", "Is something not right? Chat with support"].join("\n"))).toEqual([]);
+  });
 });
 
 describe("isRetryLabel", () => {

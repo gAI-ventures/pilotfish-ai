@@ -61,7 +61,19 @@ describe.skipIf(!E2E)("a by-place site's first search waits for its place", () =
   let server: Server;
   let origin: string;
   beforeAll(async () => {
-    server = createServer((_q, res) => (res.writeHead(200, { "content-type": "text/html; charset=utf-8" }), res.end(SHOP)));
+    server = createServer((q, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      // A shop whose header draws "Delivery to" and the address apart, with the saved addresses listed under it, each
+      // with its own "Deliver here".
+      const u = new URL(q.url ?? "/", "http://x");
+      if (u.pathname === "/drawn")
+        return void res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Quick Shop</title></head><body>
+<header><b>10 mins</b> <span>Delivery to</span> <span>${u.searchParams.get("where") ?? ""}</span>
+<input id="q" type="search" aria-label="Search for products" placeholder="Search for products"></header>
+<section><h2>Saved addresses</h2><ul><li>Asha Residency PG, Nagavara <button>Deliver here</button></li><li>Office, MG Road <button>Deliver here</button></li></ul></section>
+<p id="out"></p><script>document.getElementById('q').addEventListener('change', (e) => { document.getElementById('out').textContent = 'Results for ' + e.target.value; });</script></body></html>`);
+      res.end(SHOP);
+    });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     browser = await launch({ headless: true });
@@ -102,6 +114,25 @@ describe.skipIf(!E2E)("a by-place site's first search waits for its place", () =
       const { seen } = await run(flag);
       expect(seen[1]).not.toMatch(/Not yet: this site works by place/);
     }
+  }, 90_000);
+
+  it("a page whose delivery line names the run's place has it set, noted or not; the site's own pick or a saved-address list is not (28 Nov)", async () => {
+    const searchOnce = async (where: string, placeName?: string) => {
+      const p = await browser.newPage();
+      await p.navigate(`${origin}/drawn?where=${encodeURIComponent(where)}`);
+      const { client, seen } = scripted([(s) => [{ name: "type", input: { ref: ref(s, /Search for products/), text: "diet cola", submit: true } }], () => [{ name: "done", input: { success: true, result: "ok" } }]]);
+      await new Agent(p, { client, model: "fake", policy: { check: () => ({ kind: "allow" as const }) }, contextEditing: false, fastSettle: true, enableNotes: true, placeFirst: () => true, ...(placeName ? { placeName: () => placeName } : {}) }).run("add diet cola to my cart");
+      await p.close();
+      return /Not yet: this site works by place/.test(seen[1] ?? "");
+    };
+    // Set by the run, said but never noted: searched (before, held back).
+    expect(await searchOnce("asha residency co-living pg, 264, 60ft road, nagavara", "Asha Residency PG")).toBe(false);
+    // The site's own pick, with the run's place only in the saved-address list: held back.
+    expect(await searchOnce("Tirupati, Andhra Pradesh 517507", "Asha Residency PG")).toBe(true);
+    // No place known for the run: held back, as before.
+    expect(await searchOnce("asha residency co-living pg, nagavara")).toBe(true);
+    // A place of common words only ("Home"): not told from others, held back.
+    expect(await searchOnce("home, 22 main road", "Home")).toBe(true);
   }, 90_000);
 
   it("held twice at most: a site whose place cannot be set never blocks the run", async () => {

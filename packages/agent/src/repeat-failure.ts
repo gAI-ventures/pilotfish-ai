@@ -22,6 +22,10 @@ export const FAILURE_TEXT = new RegExp(
   [
     // English
     String.raw`\bsomething(?:['’]s| has| had)? (?:went|gone|go(?:es)?) wrong\b`,
+    // "Oops, something's not right" (28 Nov: a grocery app's load failure, shown on every load and never counted). Only
+    // as the message itself, at the line's start or after "Oops"/"Sorry"/"Uh-oh": "If something isn't right with your
+    // order, contact us" is a shop's footer on every page.
+    String.raw`(?:^|\b(?:oops|whoops|uh[- ]?oh|sorry)[,!.]*\s+)something(?:['’]s| is) not (?:right|working)\b|(?:^|\b(?:oops|whoops|uh[- ]?oh|sorry)[,!.]*\s+)something isn['’]t (?:right|working)\b`,
     String.raw`\b(?:an?|some) (?:unexpected |unknown |internal |technical )?(?:error|problem|issue) (?:has |have )?(?:occurred|occured|happened)\b`,
     String.raw`\bwe(?:['’]re| are) (?:having|experiencing) (?:some )?(?:technical )?(?:trouble|difficulties|issues|problems)\b`,
     String.raw`\b(?:unable|failed|couldn['’]?t|could not|can['’]?t|cannot) (?:to )?(?:load|fetch|retrieve|get|complete|process|show|display) (?:the |your |any |these |this )?(?:results?|data|flights?|prices?|content|page|request|search|information|items?|offers?|availability|details)\b`,
