@@ -24,6 +24,7 @@ import {
 } from "@pilotfish/agent";
 import { attachInterrupts, type Interrupts } from "@pilotfish/interrupts";
 import type { McpConfig } from "./config.js";
+import { listUploads } from "./uploads.js";
 
 /**
  * What Agent.obstacle() reports (kept structural): an obstacle, or a page that could not be verified (`unread`; `changed`
@@ -86,6 +87,16 @@ export class BrowserSession {
   private queue: Promise<unknown> = Promise.resolve();
   /** The configured allowlist and private-network rule, for every tool. */
   private readonly policy: ActionPolicy;
+  /**
+   * browser_upload's files (PILOTFISH_UPLOAD_DIR), name → path: one object the executor holds by reference, refilled
+   * in place from the folder before each upload (refreshUploads), so a file added while the browser is open is found.
+   */
+  private readonly uploads: Record<string, string> = {};
+  /**
+   * Whether the executor was built with upload_file on: the Agent turns it on only when its files are not empty at
+   * that moment, so a browser started while the folder was empty cannot upload until browser_close starts a fresh one.
+   */
+  private uploadsOn = false;
   /** A request's confirmation channel must not be overwritten by another connection. */
   private readonly callContext = new AsyncLocalStorage<{ asker: ((question: string) => Promise<string | null>) | undefined }>();
 
@@ -181,7 +192,20 @@ export class BrowserSession {
     return this.agent ? this.agent.scrubOutput(text) : text;
   }
 
+  /** The upload folder's files now, refilling the map the executor holds; none without PILOTFISH_UPLOAD_DIR. */
+  refreshUploads(): string[] {
+    for (const k of Object.keys(this.uploads)) delete this.uploads[k];
+    if (this.config.uploadDir) Object.assign(this.uploads, listUploads(this.config.uploadDir));
+    return Object.keys(this.uploads);
+  }
+
+  /** Whether an upload would be refused because this browser's executor started with no files (see uploadsOn). */
+  get uploadsNeedFreshBrowser(): boolean {
+    return !!this.agent && !this.uploadsOn;
+  }
+
   private executor(): Agent {
+    if (!this.agent && this.config.uploadDir) this.uploadsOn = this.refreshUploads().length > 0;
     this.agent ??= new Agent(this.tabs!.current, {
       tabs: this.tabs!,
       client: noModelClient(),
@@ -222,6 +246,8 @@ export class BrowserSession {
       snapshotMoreHint: "browser_scroll for the next screen, browser_get_text for the page's text, or browser_snapshot (whole_page) for every element",
       // A page's WebMCP tools are listed with its snapshot, for browser_page_tool (enabled once a page offers one).
       pageToolCall: "browser_page_tool",
+      // browser_upload: files from the upload folder, by name (the model never gives a path).
+      ...(this.config.uploadDir ? { files: this.uploads } : {}),
     });
     return this.agent;
   }

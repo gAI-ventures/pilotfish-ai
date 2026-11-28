@@ -9,6 +9,9 @@
 // Secret values are never part of an error message: a malformed PILOTFISH_SECRETS names the entry
 // that is wrong, not what it holds (JSON.parse's own message quotes the input, so it is dropped).
 
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { z } from "zod";
 import type { SecretSpec } from "@pilotfish/agent";
 
@@ -32,6 +35,11 @@ export interface McpConfig {
   search?: boolean;
   /** KEENABLE_API_KEY: the keyed search endpoint and its own limits; unset = the keyless public one. */
   searchApiKey?: string;
+  /**
+   * PILOTFISH_UPLOAD_DIR: the only folder browser_upload takes files from, by name (a real, absolute path). Unset = no
+   * uploads, and browser_upload is not listed.
+   */
+  uploadDir?: string;
 }
 
 /** Whether browser_search is offered: PILOTFISH_SEARCH when set, else on unless the browser is limited to some sites. */
@@ -101,10 +109,29 @@ export function hasDisplay(env: Record<string, string | undefined>, platform: No
   return !!(env["DISPLAY"]?.trim() || env["WAYLAND_DISPLAY"]?.trim());
 }
 
+/**
+ * Parse PILOTFISH_UPLOAD_DIR: blank = none; else the folder's real absolute path (a leading ~ is the home folder). A
+ * path that is not an existing folder fails at startup, as a malformed PILOTFISH_SECRETS does.
+ */
+export function parseUploadDir(raw: string | undefined): string | undefined {
+  const t = raw?.trim();
+  if (!t) return undefined;
+  const path = resolve(t === "~" || t.startsWith("~/") ? homedir() + t.slice(1) : t);
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    throw new Error(`PILOTFISH_UPLOAD_DIR: ${path} does not exist (expected the folder browser_upload takes files from)`);
+  }
+  if (!statSync(real).isDirectory()) throw new Error(`PILOTFISH_UPLOAD_DIR: ${path} is not a folder`);
+  return real;
+}
+
 /** Read the whole configuration from an environment (process.env by default). */
 export function configFromEnv(env: Record<string, string | undefined> = process.env, platform: NodeJS.Platform = process.platform): McpConfig {
   const secrets = parseSecrets(env["PILOTFISH_SECRETS"]);
   const timeout = Number(env["PILOTFISH_INTERVENTION_TIMEOUT_MS"]);
+  const uploadDir = parseUploadDir(env["PILOTFISH_UPLOAD_DIR"]);
   return {
     // Headed where a window can be shown (4 Nov: headless by default, a login or CAPTCHA the run asked about could not
     // be done by hand until the server was restarted with PILOTFISH_HEADLESS=0); PILOTFISH_HEADLESS=1 hides it.
@@ -116,5 +143,6 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     allowScreenshots: flag(env["PILOTFISH_ALLOW_SCREENSHOTS"], Object.keys(secrets).length === 0),
     ...(env["PILOTFISH_SEARCH"]?.trim() ? { search: flag(env["PILOTFISH_SEARCH"], true) } : {}),
     ...(env["KEENABLE_API_KEY"]?.trim() ? { searchApiKey: env["KEENABLE_API_KEY"].trim() } : {}),
+    ...(uploadDir ? { uploadDir } : {}),
   };
 }

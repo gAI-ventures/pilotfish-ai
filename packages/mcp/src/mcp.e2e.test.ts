@@ -5,7 +5,7 @@
 // browser calls without a single model request.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -2603,4 +2603,90 @@ describe.skipIf(!E2E)("the CLI over stdio, with no API key", () => {
     }
     expect(modelCalls).toEqual([]);
   }, 120_000);
+});
+
+// browser_upload (PILOTFISH_UPLOAD_DIR): a plain file input (set directly), a styled button that opens the file chooser
+// of a hidden input (the chooser is answered), refusals that leave the inputs untouched, and no tool without a folder.
+const UPLOAD_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Apply</title></head><body><h1>Apply</h1>
+<label for="plain">Résumé file</label><input type="file" id="plain" multiple onchange="document.getElementById('out1').textContent='Plain: '+[...this.files].map(f=>f.name).join(', ')">
+<p id="out1">Plain: none</p>
+<input type="file" id="hidden" style="display:none" onchange="document.getElementById('out2').textContent='Attached: '+[...this.files].map(f=>f.name).join(', ')">
+<button type="button" onclick="document.getElementById('hidden').click()">Attach résumé</button>
+<p id="out2">Attached: none</p></body></html>`;
+
+describe.skipIf(!E2E)("browser_upload e2e", () => {
+  let site: Server;
+  let origin: string;
+  let root: string;
+  let pf: PilotfishMcp;
+  let client: Client;
+  const counts = async () => JSON.parse(textOf(await client.callTool({ name: "browser_query", arguments: { expression: "[document.getElementById('plain').files.length, document.getElementById('hidden').files.length]" } }))) as [number, number];
+
+  beforeAll(async () => {
+    site = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" });
+      res.end(UPLOAD_HTML);
+    });
+    await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
+    origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+    root = realpathSync(mkdtempSync(join(tmpdir(), "pf-upload-e2e-")));
+    mkdirSync(join(root, "uploads"));
+    writeFileSync(join(root, "uploads", "resume.pdf"), "%PDF-1.4\n%%EOF\n");
+    writeFileSync(join(root, "uploads", "cover.txt"), "Dear team");
+    writeFileSync(join(root, "secret.txt"), "outside the folder");
+    const config: McpConfig = { headless: true, allowedHosts: ["127.0.0.1"], allowPrivateNetwork: true, secrets: {}, interventionTimeoutMs: 30_000, allowScreenshots: true, uploadDir: join(root, "uploads") };
+    pf = createMcpServer({ config });
+    client = await connect(pf);
+  }, 60_000);
+
+  afterAll(async () => {
+    await client?.close();
+    await pf?.close();
+    site?.close();
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("no folder configured: browser_upload is not listed", async () => {
+    const plain = createMcpServer({ config: { headless: true, allowedHosts: ["127.0.0.1"], allowPrivateNetwork: true, secrets: {}, interventionTimeoutMs: 30_000, allowScreenshots: true } });
+    const c = await connect(plain);
+    try {
+      expect((await c.listTools()).tools.map((t) => t.name)).not.toContain("browser_upload");
+    } finally {
+      await c.close();
+      await plain.close();
+    }
+  });
+
+  it("refuses unknown names and paths outside the folder, touching neither input; then uploads through a plain input and a styled button", async () => {
+    const nav = textOf(await client.callTool({ name: "browser_navigate", arguments: { url: `${origin}/apply` } }));
+    const input = nav.match(/\[(e\d+)\]<input[^\n]*id="plain"/)?.[1];
+    const button = nav.match(/\[(e\d+)\]<button[^\n]*Attach résumé/)?.[1];
+    expect(input, nav).toBeTruthy();
+    expect(button, nav).toBeTruthy();
+
+    for (const files of [["nope.pdf"], ["../secret.txt"], [join(root, "secret.txt")]]) {
+      for (const ref of [input, button]) {
+        const r = await client.callTool({ name: "browser_upload", arguments: { ref, files } });
+        expect(r.isError, files.join()).toBe(true);
+        expect(textOf(r)).toContain("Files you can upload: cover.txt, resume.pdf.");
+        // The never-a-path hint only for a path-like name: "nope.pdf" is named back without it.
+        if (files[0] === "nope.pdf") expect(textOf(r)).toContain("Not a file in the upload folder: nope.pdf. Files");
+        else expect(textOf(r)).toContain("Not a file in the upload folder: a path (give a file's name, never a path). Files");
+        expect(textOf(r)).not.toContain(root);
+      }
+    }
+    expect(await counts()).toEqual([0, 0]);
+
+    // A plain <input type=file>: its files are set directly.
+    const plain = await client.callTool({ name: "browser_upload", arguments: { ref: input, files: ["resume.pdf", "cover.txt"] } });
+    expect(plain.isError, textOf(plain)).toBeFalsy();
+    expect(textOf(plain)).toContain("Plain: resume.pdf, cover.txt");
+
+    // A styled button that opens the file chooser of a hidden input.
+    const styled = await client.callTool({ name: "browser_upload", arguments: { ref: button, files: ["resume.pdf"] } });
+    expect(styled.isError, textOf(styled)).toBeFalsy();
+    expect(textOf(styled)).toContain("Attached: resume.pdf");
+    expect(await counts()).toEqual([2, 1]);
+    expect(textOf(await client.callTool({ name: "browser_query", arguments: { expression: "document.getElementById('hidden').files[0].name" } }))).toContain("resume.pdf");
+  });
 });
