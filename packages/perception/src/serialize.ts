@@ -829,7 +829,8 @@ export interface PageTextOptions {
   structured?: boolean;
   /**
    * The page's main content (<main>, role=main, or a lone <article>) first, then the rest under a marked line: a
-   * capped read is then spent on the content, not on the menus above it. Nothing is dropped.
+   * capped read is then spent on the content, not on the menus above it. A page that marks no main content is read
+   * with its navigation, sidebars and own header and footer (`landmarks`) after the rest. Nothing is dropped.
    */
   mainFirst?: boolean;
 }
@@ -856,6 +857,28 @@ function mainNode(root: SnapNode): SnapNode | null {
   if (!pick) return null;
   // A main that holds almost nothing (an app shell, a skip target) is no better a start than the page itself.
   return textOf(pick, 400).length >= 200 ? pick : null;
+}
+
+/**
+ * Navigation, sidebars and the page's own header and footer: nav and aside anywhere (role navigation, complementary),
+ * a header or footer outside an article, section or main (role banner, contentinfo). Read after the content when the
+ * page marks no main: a catalogue's category sidebar (50 links with their addresses) filled a capped view before its
+ * first result, and the end check could not see the list order the executor had read (29 Nov, production).
+ */
+function landmarks(root: SnapNode): SnapNode[] {
+  const out: SnapNode[] = [];
+  const walk = (n: SnapNode, inContent: boolean) => {
+    for (const c of n.children) {
+      const role = c.role ?? "";
+      if (c.tag === "nav" || c.tag === "aside" || role === "navigation" || role === "complementary" || (!inContent && (c.tag === "header" || c.tag === "footer" || role === "banner" || role === "contentinfo"))) {
+        out.push(c);
+        continue;
+      }
+      walk(c, inContent || c.tag === "article" || c.tag === "section" || c.tag === "main" || role === "main" || role === "article");
+    }
+  };
+  walk(root, false);
+  return out;
 }
 
 /** Plain readable text of the page (for extraction), with headings marked. */
@@ -936,10 +959,27 @@ export function pageText(snap: Snapshot, { maxChars = 60_000, structured = false
       walk(snap.root);
     }
   } else {
-    // No main, or one that printed almost nothing (hidden, drawn elsewhere): the page in its own order.
+    // No main, or one that printed almost nothing (hidden, drawn elsewhere): the page in its own order, its navigation,
+    // sidebars, header and footer last when asked for the content first (a page that is all landmarks reads as it is).
     out.length = 0;
     chars = 0;
+    const marks = mainFirst ? landmarks(snap.root).filter((m) => !skip.has(m)) : [];
+    for (const m of marks) skip.add(m);
     walk(snap.root);
+    if (marks.length && chars >= MAIN_FIRST_MIN_CHARS) {
+      if (chars <= maxChars) {
+        out.push("\n\n---\n(Navigation, sidebars, header and footer:)\n");
+        for (const m of marks) {
+          skip.delete(m);
+          walk({ ...m, children: [m] } as SnapNode);
+        }
+      }
+    } else if (marks.length) {
+      out.length = 0;
+      chars = 0;
+      for (const m of marks) skip.delete(m);
+      walk(snap.root);
+    }
   }
   let joined = out
     .join(" ")

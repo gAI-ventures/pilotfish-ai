@@ -830,10 +830,35 @@ describe("pageText for the open MCP's reads (20 Nov): lists and tables kept, mai
     expect(t).toContain("Footer words");
   });
 
-  it("a main that prints almost nothing: the page in its own order, no marked line", () => {
+  it("a main that prints almost nothing: no main-content line; the navigation goes after the rest", () => {
     const t = pageText(S([E("nav", {}, [long("menu")]), E("main", {}, [E("div", {}, [long("hidden")], { visible: false })]), E("p", {}, [long("text")])]), { mainFirst: true });
     expect(t).not.toContain("(Outside the main content:)");
-    expect(t.startsWith("menu")).toBe(true);
+    expect(t.startsWith("text")).toBe(true);
+    expect(t.indexOf("menu")).toBeGreaterThan(t.indexOf("(Navigation, sidebars, header and footer:)"));
+  });
+
+  it("no main: a catalogue's sidebar and header go after its results, so a capped read reaches the results", () => {
+    const sidebar = E("aside", {}, Array.from({ length: 50 }, (_, i) => I("a", { href: `/catalogue/category/books/kind-${i}/index.html` }, [`Category number ${i}`])));
+    const cards = E("section", {}, Array.from({ length: 20 }, (_, i) => E("article", {}, [I("a", { href: `/catalogue/book-${i}/index.html` }, [`Book title ${i}`]), E("p", {}, [`£${50 + i}.00`])])));
+    const snap = S([E("header", {}, [I("a", { href: "/" }, ["Shop"]), "Home / All products"]), E("div", {}, [sidebar, E("div", {}, [E("h1", {}, ["All products"]), cards])]), E("footer", {}, ["Footer words"])]);
+    const plain = pageText(snap, { maxChars: 3_000 });
+    expect(plain).not.toContain("Book title 1");
+    const t = pageText(snap, { maxChars: 3_000, mainFirst: true });
+    expect(t.indexOf("Book title 0")).toBeLessThan(t.indexOf("Book title 1"));
+    expect(t).toContain("£51.00");
+    // Nothing dropped when there is room.
+    const whole = pageText(snap, { mainFirst: true });
+    expect(whole).toContain("Category number 49");
+    expect(whole).toContain("Footer words");
+    expect(whole.indexOf("Category number 0")).toBeGreaterThan(whole.indexOf("Book title 19"));
+  });
+
+  it("an article's own header stays with it; a page that is all navigation reads as it is", () => {
+    const t = pageText(S([E("article", {}, [E("header", {}, [long("byline")]), E("p", {}, [long("story")])]), E("nav", {}, [long("menu")])]), { mainFirst: true });
+    expect(t.startsWith("byline")).toBe(true);
+    const nav = pageText(S([E("nav", {}, [long("menu")])]), { mainFirst: true });
+    expect(nav.startsWith("menu")).toBe(true);
+    expect(nav).not.toContain("(Navigation, sidebars, header and footer:)");
   });
 
   it("no main: the page in its own order", () => {

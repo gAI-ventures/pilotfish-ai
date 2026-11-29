@@ -1968,7 +1968,9 @@ export class Agent {
     let view: string;
     try {
       const controls = controlStates(snap);
-      view = `${controls.length ? `Controls: ${controls.join("; ")}\n` : ""}${pageText(snap, { maxChars: READ_KEPT_CHARS })}`;
+      // Content first: the check is shown a few thousand characters of each view, and menus or a sidebar before the
+      // results would fill them (mainFirst: main content, else navigation and sidebars last).
+      view = `${controls.length ? `Controls: ${controls.join("; ")}\n` : ""}${pageText(snap, { maxChars: READ_KEPT_CHARS, mainFirst: true })}`;
     } catch {
       return;
     }
@@ -3069,7 +3071,7 @@ export class Agent {
     const snap = await captureSnapshot(this.page, { viewportBand: Infinity });
     return {
       // A drawer or dialog open on top is read first: what the person sees, before the long page under it.
-      text: this.secrets.scrub(pageText(snap, { maxChars, overlaysFirst: true })),
+      text: this.secrets.scrub(pageText(snap, { maxChars, overlaysFirst: true, mainFirst: true })),
       controls: controlStates(snap).map((l) => this.secrets.scrub(l)),
       params: this.secrets.scrub(urlParams(snap.url)),
     };
