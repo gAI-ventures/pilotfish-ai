@@ -16,7 +16,7 @@ import Anthropic, { type Middleware } from "@anthropic-ai/sdk";
 import { BudgetExceededError, defaultClient } from "./budget.js";
 import { clearOldToolResults, estimateTokens } from "./context-edits.js";
 import { modelProvider } from "./model-provider.js";
-import type { DocumentLoad, DownloadEvent, FrameSession, InputPhase, NavigateResult, Page } from "@pilotfish/browser";
+import type { DataRefusal, DocumentLoad, DownloadEvent, FrameSession, InputPhase, NavigateResult, Page } from "@pilotfish/browser";
 import { ActionError, describeToolInput, isAdFrameUrl, NAV_COMMIT_MS, pageToolOutputText, publicSiteOf, siteOf, sleep, type PageTool, type PageToolResult } from "@pilotfish/browser";
 import { canceledLoad, classifyLoad, LoadAttempts, loadFailureLine, otherSitesNamed, RELOAD_BACKOFF_MS, type LoadFacts, type LoadVerdict } from "./load-health.js";
 import {
@@ -168,6 +168,18 @@ const ALL_STALLS = ["loop", "failures", "budget"] as const;
 
 /** Bot managers whose edge block a new route can change (a hard block of theirs gets one other route). */
 const BOT_MANAGERS = /^(akamai|cloudflare|datadome|human|perimeterx|kasada|imperva|incapsula|aws-waf|f5|shape)$/i;
+/** A bot manager's name as said to the model. */
+const VENDOR_WORDS: Record<string, string> = { akamai: "Akamai", cloudflare: "Cloudflare", datadome: "DataDome", human: "HUMAN (PerimeterX)", perimeterx: "HUMAN (PerimeterX)", kasada: "Kasada", imperva: "Imperva", incapsula: "Imperva", "aws-waf": "AWS WAF", vercel: "Vercel" };
+
+/** A soft block in words: who refused and how ("Akamai's bot protection answered HTTP 403", "HTTP 429, too many requests"). */
+function refusalWords(r: Pick<DataRefusal, "vendor" | "status">): string {
+  return r.vendor ? `${VENDOR_WORDS[r.vendor] ?? r.vendor}'s bot protection answered HTTP ${r.status}` : `HTTP ${r.status}, too many requests`;
+}
+
+/** One soft block's key: its document, endpoint (path, no query) and status, so a page's repeated refusal is said once. */
+function softKey(doc: string | null, r: Pick<DataRefusal, "url" | "status">): string {
+  return `${doc ?? ""}\n${urlPath(r.url)}\n${r.status}`;
+}
 /**
  * Tool results context editing keeps (`request`), and after a model switch: a changes-only observation diffs against a
  * full snapshot still among them (`renderObservation`), so both read these.
@@ -1796,6 +1808,12 @@ export class Agent {
   private readonly rateWaits = new Map<string, number>();
   /** Sites whose bot-manager block got its one other route this run (hardBlockElsewhere). */
   private readonly blockRetried = new Set<string>();
+  /** Soft blocks already said to the model: by document, endpoint and status (`softKey`), each once per page. */
+  private readonly softTold = new Set<string>();
+  /** The soft block said on a page (its document): a free-form question there is sent back once, a stall's hand-off says it. */
+  private softBlock: { doc: string | null; why: string; host: string } | null = null;
+  /** Documents whose soft block a question was already sent back for (once per page: asked again, it goes to the person). */
+  private readonly softAsked = new Set<string>();
   /** Those of them the ladder saw go: one drawn on the same page again is put to the model once. */
   private readonly inPagePassed = new Set<string>();
   /** A HUMAN check cleared on this site at this time: a full page load soon after tends to bring it back. */
@@ -2248,7 +2266,10 @@ export class Agent {
     let initial = await this.observe(null, { dismiss: this.opts.autoDismiss === true, reuse });
     const first = this.lastSnapshot ? await this.checkInterruption(this.lastSnapshot) : { note: "" };
     if (this.stopRequest) return this.finish({ success: false, result: first.note, steps: 0, stopReason: "blocked", blocked: this.stopRequest });
-    if (first.snap) initial = await this.observe(null);
+    // A start page whose own data request was refused (a soft block): said before the first turn, as after an action.
+    const soft = this.lastSnapshot ? await this.softBlockCheck(first.snap ?? this.lastSnapshot).catch(() => ({ note: "" }) as { note: string; snap?: Snapshot }) : { note: "" };
+    if (first.snap || soft.snap) initial = await this.observe(null);
+    if (soft.note) initial = `${soft.note}\n${initial}`;
     if (first.note) initial = `${first.note}\n${initial}`;
     messages.push({
       role: "user",
@@ -2554,11 +2575,13 @@ export class Agent {
         if (to && to.model !== this.model && to.handoff !== undefined) {
           this.stepCount = step;
           // The nudge that made the stall goes with the hand-off: the fresh conversation would otherwise never hear it.
-          await this.restart(to.model, to.effort, to.handoff, [nudge, "A stronger model now drives this session: reconsider the approach from the evidence so far instead of repeating what did not work."].filter(Boolean).join("\n\n"), stall);
+          // So does a soft block on the page it stalled on (the site refusing that page's own data): the progress summary
+          // may read its empty content as a setting still to find.
+          await this.restart(to.model, to.effort, to.handoff, [nudge, this.softBlockNow(), "A stronger model now drives this session: reconsider the approach from the evidence so far instead of repeating what did not work."].filter(Boolean).join("\n\n"), stall);
           directive = "";
         } else if (to && to.model !== this.model) {
           this.setModel(to.model, to.effort, stall);
-          directive = [nudge, "A stronger model now drives this session. Reconsider the approach from the evidence so far instead of repeating what did not work."].filter(Boolean).join("\n\n");
+          directive = [nudge, this.softBlockNow(), "A stronger model now drives this session. Reconsider the approach from the evidence so far instead of repeating what did not work."].filter(Boolean).join("\n\n");
         }
       }
       // Most of the steps gone, the last 8 got nowhere, and no stronger model took the run over (one model pinned):
@@ -2566,7 +2589,7 @@ export class Agent {
       // blocks it, or asks the one thing that would unblock it.
       if (stall === "budget" && !this.stuckSaid && this.model === modelBefore) {
         this.stuckSaid = true;
-        directive = [directive, STUCK_NOTE].filter(Boolean).join("\n\n");
+        directive = [directive, STUCK_NOTE, this.softBlockNow()].filter(Boolean).join("\n\n");
       }
       // One system message at most, last in the array: the API takes one only right before an
       // assistant turn or at the end (two in a row, or one before a user message, is a 400).
@@ -5308,6 +5331,20 @@ export class Agent {
               return { isError: false, halt: true, summary: "ask_user: not asked (the page already chose)", content: `Not asked: the page already has "${clip(this.secrets.scrub(made), 100)}" selected for this. A choice the page made stands unless the task's own words say otherwise (then pick the one they name). Go on with it, and say in your result which one was used.` };
             }
           }
+          // A question on a page whose own data request the site refused (a soft block): sent back once per page, since
+          // what that page lacks is the refusal, not something the person can give (29 Nov: a postal code asked for a
+          // search page whose product API answered 403). Asked again, it goes to the person.
+          const soft = !input["kind"] || input["kind"] === "question" ? this.softBlockNow() : "";
+          if (soft && !this.softAsked.has(this.page.documentId ?? "")) {
+            this.softAsked.add(this.page.documentId ?? "");
+            this.note("ask_user: not asked");
+            return {
+              isError: false,
+              halt: true,
+              summary: "ask_user: not asked (the site refused the page's data)",
+              content: `Not asked yet: ${soft} Go on without it (what the page does show, the site's other pages), or call done(success=false) saying ${this.softBlock!.host} refused to load it. Only if the question is about something the task needs from the person whatever this page shows, ask it again.`,
+            };
+          }
           // Several things asked together: one form, a field each (11 Nov, SAM.gov: nine values asked as one paragraph,
           // after twelve questions one at a time).
           const many = Array.isArray(input["questions"]) ? (input["questions"] as Array<{ question?: unknown; options?: unknown }>).map((q) => ({ label: String(q.question ?? "").trim().slice(0, 300), ...(Array.isArray(q.options) && q.options.length ? { options: q.options.map((o) => String(o).slice(0, 120)).slice(0, 12) } : {}) })).filter((q) => q.label).slice(0, 20) : [];
@@ -5701,6 +5738,12 @@ export class Agent {
     const intr = await this.checkInterruption(after);
     if (intr.snap) after = intr.snap;
     if (intr.note) tabNotes.push(intr.note);
+    // A page that loaded while its own data request was refused (a soft block): said, and for a bot manager one other route.
+    if (settle !== false) {
+      const soft = await this.softBlockCheck(after).catch(() => null);
+      if (soft?.snap) after = soft.snap;
+      if (soft?.note) tabNotes.push(soft.note);
+    }
     // actionReceipts: the acted field read back now the page has settled (field state, not the site's acceptance).
     const receiptFn = this.opts.actionReceipts && this.inAct ? this.pendingReceipt : null;
     let receiptLines = receiptFn ? await receiptFn().catch(() => [] as string[]) : [];
@@ -6706,6 +6749,67 @@ export class Agent {
     this.flows.signedIn(site);
     const { clearedMs } = this.challenge.forSite(site);
     await Promise.race([Promise.resolve().then(() => cb({ site, host, url: this.secrets.scrub(snap.url), by: s.by })).catch(() => undefined), sleep(clearedMs)]);
+  }
+
+  /**
+   * A soft block on the page the tab shows now: its document loaded, but its own data request (a fetch or XHR to its own
+   * site) was refused by the site's bot manager, or rate-limited (DataRefusal, from the network tracker). Nothing on the
+   * page says so: what that request was to fill stays empty or drawn as placeholders, and the model read it as a missing
+   * setting (29 Nov: a search page's grey cards for 50 s, its product API refused 403, and the run asked the person for
+   * a postal code the site does not need). Each refused endpoint is said once per page. A known bot manager's refusal
+   * gets the hard block's one other route (`blockRetried`, `escalateChallenge`: once a site), then the page is read again.
+   */
+  private async softBlockCheck(cur: Snapshot): Promise<{ note: string; snap?: Snapshot }> {
+    if (!this.opts.interruptions || this.stopRequest || this.page.closed || !/^https?:/.test(this.page.url)) return { note: "" };
+    const doc = this.page.documentId;
+    if (this.softBlock && this.softBlock.doc !== doc) this.softBlock = null;
+    const fresh = (await this.page.dataRefusals()).filter((r) => !this.softTold.has(softKey(doc, r)));
+    if (!fresh.length) return { note: "" };
+    for (const r of fresh) this.softTold.add(softKey(doc, r));
+    const host = safeHost(this.page.url);
+    const site = siteOf(host);
+    const r = fresh.find((x) => BOT_MANAGERS.test(x.vendor ?? "")) ?? fresh.find((x) => x.vendor) ?? fresh[0]!;
+    const path = this.secrets.scrub(clip(urlPath(r.url), 80));
+    const event = (handled: InterruptionHandled) =>
+      this.opts.onStep?.({ type: "interruption", category: "soft_block", ...(r.vendor ? { vendor: r.vendor } : {}), needs: "none", handled, host, signals: [r.signal, `${r.status} ${path}`] });
+    let tried = "";
+    let snap: Snapshot | undefined;
+    if (BOT_MANAGERS.test(r.vendor ?? "") && this.opts.escalateChallenge && !this.blockRetried.has(site) && !this.excludedHost(host) && !this.opts.signal?.aborted) {
+      this.blockRetried.add(site);
+      const out = await this.opts.escalateChallenge({ host, url: this.page.url, category: "soft_block", vendor: r.vendor!, source: "classifier", attempt: 1 }).catch(() => "exhausted" as const);
+      if (out === "rerouted" && !this.opts.signal?.aborted && !this.page.closed) {
+        // The host reloads the run's page on the new route; a tab it did not reload is loaded again here.
+        if (this.page.documentId === doc) await this.page.reload().catch(() => undefined);
+        await this.page.waitForContent(8_000).catch(() => false);
+        // Its data requests answered (a late one included), up to 3 s more.
+        for (let i = 0; i < 15 && this.page.pendingData() > 0; i++) await sleep(200);
+        const now = this.page.documentId;
+        const again = await this.page.dataRefusals();
+        for (const x of again) this.softTold.add(softKey(now, x));
+        snap = await captureSnapshot(this.page, { viewportBand: 1, previous: cur });
+        if (now !== doc) {
+          if (!again.some((x) => urlPath(x.url) === urlPath(r.url))) {
+            event("auto_cleared");
+            return { note: `(${host} refused this page's own data request at first (${refusalWords(r)} for ${path}); reached another way, the page was loaded again and that request was answered: read the page as it is now.)`, snap };
+          }
+          tried = " It was loaded again on another route and refused again.";
+        }
+      }
+    }
+    event("left_to_model");
+    const why = `${host} refused this page's own data request (${refusalWords(r)} for ${path})`;
+    const line =
+      `(${why}. What that request was to fill (results, prices, a list) may stay missing, empty, loading or drawn as grey placeholders: that is the site refusing this browser, not a setting, location, address or filter the page needs, so do not ask the person for one or change settings for it.${tried}` +
+      `${r.vendor ? "" : " A rate limit lifts by itself: wait about 15 s, then reload once."} Use what the page does show or another of the site's pages; if what the task needs is not there, call done(success=false) saying ${host} refused to load it.)`;
+    this.softBlock = { doc: this.page.documentId, why, host };
+    return { note: line, ...(snap ? { snap } : {}) };
+  }
+
+  /** The soft block on the page the tab shows now, as one line for a question sent back or a stall's hand-off; else "". */
+  private softBlockNow(): string {
+    const s = this.softBlock;
+    if (!s || s.doc !== this.page.documentId) return "";
+    return `${s.why}: content missing from that page is that refusal, not a setting, location or detail the person must give.`;
   }
 
   private async checkInterruptionInner(snap: Snapshot): Promise<{ note: string; snap?: Snapshot }> {

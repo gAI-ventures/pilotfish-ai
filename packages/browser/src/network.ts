@@ -91,6 +91,117 @@ export function isNoiseRequest(url: string, pageHost: string): boolean {
 }
 
 /**
+ * A soft block: the page's document loaded, but one of its own data requests (a fetch or XHR to its own site) was
+ * refused by the site's bot manager (401/403/429, an AWS WAF 202/405), so what that request was to fill stays empty or
+ * drawn as placeholders. Nothing on the page says so: on 29 Nov a search page kept its grey cards for 50 s while its
+ * product API answered 403 (a 711-byte "Access Denied" from the CDN) and the run asked the person for a postal code.
+ */
+export interface DataRefusal {
+  url: string;
+  status: number;
+  /** The bot manager its answer names (a header, or a short body's own words); none for a bare rate limit (429). */
+  vendor?: string;
+  /** What named it: "server: AkamaiGHost", "cf-mitigated: challenge", "body: Access Denied … Reference #", "429". */
+  signal: string;
+  /** When its answer came. */
+  at: number;
+  frameId?: string;
+  /** The document that made it (Network.requestWillBeSent loaderId). */
+  loaderId?: string;
+}
+
+/** A request's answer, for `classifyRefusal`. Header names in any case; `body` only when it was read (short answers). */
+export interface RefusalInput {
+  url: string;
+  status: number;
+  /** CDP resource type: only "XHR" and "Fetch" are data requests. */
+  type: string;
+  /** The document that made it: a request to another site is never the page's own data. */
+  documentUrl?: string;
+  headers: Record<string, string>;
+  body?: string;
+}
+
+/** Account and session endpoints: a 401 or a bare refusal there is how a signed-out visitor is answered, not a block. */
+const AUTH_API = /(^|\/)(auth|oauth2?|login|logout|sign-?in|sign-?out|session|sessions|token|tokens|refresh|account|accounts|me|user|users|profile|identity|sso|whoami|csrf)(\/|$|\.)/i;
+
+/** An answer's status a bot manager refuses with: 401/403/429; AWS WAF also answers 202 (challenge) and 405 (captcha). */
+function refusedStatus(status: number, waf: boolean): boolean {
+  return status === 401 || status === 403 || status === 429 || (waf && (status === 202 || status === 405));
+}
+
+/** The bot manager a refused answer names, from its headers (lower-cased names) or its short body (lower-cased). */
+function refusalVendor(h: Record<string, string>, body: string): { vendor: string; signal: string } | null {
+  const names = Object.keys(h);
+  const named = (pre: string) => names.find((k) => k.startsWith(pre));
+  if (h["cf-mitigated"]) return { vendor: "cloudflare", signal: `cf-mitigated: ${h["cf-mitigated"]}` };
+  if (h["x-amzn-waf-action"]) return { vendor: "aws-waf", signal: `x-amzn-waf-action: ${h["x-amzn-waf-action"]}` };
+  const dd = named("x-datadome") ?? (h["x-dd-b"] !== undefined ? "x-dd-b" : undefined);
+  if (dd) return { vendor: "datadome", signal: `${dd} header` };
+  const px = named("x-px");
+  if (px) return { vendor: "human", signal: `${px} header` };
+  const kp = named("x-kpsdk-");
+  if (kp) return { vendor: "kasada", signal: `${kp} header` };
+  if (h["x-iinfo"] !== undefined) return { vendor: "imperva", signal: "x-iinfo header" };
+  if (h["x-vercel-mitigated"]) return { vendor: "vercel", signal: `x-vercel-mitigated: ${h["x-vercel-mitigated"]}` };
+  // The CDN's own error answer (an origin's answer through it carries the origin's server header).
+  if (/akamaighost/i.test(h["server"] ?? "")) return { vendor: "akamai", signal: `server: ${h["server"]}` };
+  if (!body) return null;
+  if (/access denied/.test(body) && /reference\s*#\s*[0-9a-f]+\.[0-9a-f.]+/.test(body)) return { vendor: "akamai", signal: "body: Access Denied … Reference #" };
+  if (/captcha-delivery\.com/.test(body)) return { vendor: "datadome", signal: "body: captcha-delivery.com" };
+  if (/"blockscript"|px-captcha|"appid"\s*:\s*"px/.test(body)) return { vendor: "human", signal: "body: HUMAN block (blockScript / px-captcha)" };
+  if (/incapsula incident id|_incapsula_resource/.test(body)) return { vendor: "imperva", signal: "body: Incapsula incident" };
+  if (/sorry, you have been blocked/.test(body) && /cloudflare|ray id/.test(body)) return { vendor: "cloudflare", signal: "body: Cloudflare block page" };
+  return null;
+}
+
+/** Numeric character references decoded: a CDN's block page writes its URL and reference that way ("Reference&#32;&#35;18&#46;…"). */
+function entitiesDecoded(s: string): string {
+  return s.replace(/&#(x[0-9a-f]+|\d+);/gi, (m, n: string) => {
+    const code = n[0] === "x" || n[0] === "X" ? parseInt(n.slice(1), 16) : Number(n);
+    return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
+  });
+}
+
+/**
+ * Whether a request's answer is a soft block (see DataRefusal): a first-party fetch/XHR refused with a bot manager's
+ * marks on it, or a bare 429 (a rate limit) off the site's account endpoints. Null for anything else: another site's
+ * request (an ad, a widget), telemetry, a page load, a 401 or bare 403 from an endpoint (signed out, no permission).
+ */
+export function classifyRefusal(r: RefusalInput): { vendor?: string; signal: string } | null {
+  if (r.type !== "XHR" && r.type !== "Fetch") return null;
+  const docHost = r.documentUrl ? hostOf(r.documentUrl) : "";
+  if (!hostOf(r.url) || isNoiseRequest(r.url, docHost)) return null;
+  const h: Record<string, string> = {};
+  for (const [k, v] of Object.entries(r.headers)) h[k.toLowerCase()] = String(v);
+  if (!refusedStatus(r.status, h["x-amzn-waf-action"] !== undefined)) return null;
+  const marked = refusalVendor(h, entitiesDecoded((r.body ?? "").slice(0, 4_096)).toLowerCase());
+  if (marked) return marked;
+  let path = "";
+  try {
+    path = new URL(r.url).pathname;
+  } catch {
+    return null;
+  }
+  return r.status === 429 && !AUTH_API.test(path) ? { signal: "429" } : null;
+}
+
+/** A refused answer's body is read (to look for a vendor's words) only when it is this short: a block page, not data. */
+const REFUSAL_BODY_MAX = 16_384;
+
+/** The statuses `classifyRefusal` can call refused (the tracker looks no further at any other answer). */
+const REFUSED = new Set([401, 403, 429, 202, 405]);
+
+/** A refused data answer whose body is still to be read; `rec`, its record already made (a bare 429), to name the vendor in. */
+interface UnreadRefusal {
+  input: RefusalInput;
+  frameId?: string;
+  loaderId?: string;
+  at: number;
+  rec?: DataRefusal;
+}
+
+/**
  * What a request is, for an `ignore` predicate that needs more than its URL: its resource type and the frame that made
  * it. A main-frame document request is the page the action loads (a link to another site included), never noise.
  */
@@ -124,6 +235,8 @@ interface InflightRequest {
   type: string;
   frameId?: string;
   loaderId?: string;
+  /** The document that made it (requestWillBeSent documentURL): whose site a data request is first-party to. */
+  documentUrl?: string;
   startedAt: number;
   respondedAt?: number;
 }
@@ -139,6 +252,12 @@ export class NetworkTracker {
   private failed = 0;
   private lastActivityAt = Date.now();
   private readonly disposers: Array<() => void> = [];
+  /** Soft blocks seen on this session (bounded): first-party data requests a bot manager refused (classifyRefusal). */
+  private readonly refusals: DataRefusal[] = [];
+  /** Refused data answers with no vendor in their headers, waiting for their (short) body to be read: by requestId. */
+  private readonly unread = new Map<string, UnreadRefusal>();
+  /** Body reads under way (getResponseBody), so a caller can wait for them before reading `refusalsSince`. */
+  private readonly reading = new Set<Promise<void>>();
   /** Requests that have been in flight longer than this are ignored for idleness (long-poll, SSE, media). */
   longPollMs = 8_000;
 
@@ -146,7 +265,7 @@ export class NetworkTracker {
     this.disposers.push(
       session.on("Network.requestWillBeSent", (e) => {
         const frame = e.frameId ? { frameId: e.frameId } : {};
-        this.inflight.set(e.requestId, { url: e.request.url, type: e.type ?? "Other", ...frame, ...(e.loaderId ? { loaderId: e.loaderId } : {}), startedAt: Date.now() });
+        this.inflight.set(e.requestId, { url: e.request.url, type: e.type ?? "Other", ...frame, ...(e.loaderId ? { loaderId: e.loaderId } : {}), ...(e.documentURL ? { documentUrl: e.documentURL } : {}), startedAt: Date.now() });
         this.recent.push({ t: Date.now(), url: e.request.url, type: e.type ?? "Other", ...frame });
         if (this.recent.length > 400) this.recent.shift();
         this.total++;
@@ -165,14 +284,23 @@ export class NetworkTracker {
         if (w) w.status = e.response.status;
         const r = this.inflight.get(e.requestId);
         if (r) r.respondedAt = Date.now();
+        if (r) this.refused(e.requestId, r, e.type ?? r.type, e.response.status, e.response.headers ?? {});
       }),
       // A frame that committed another document: what its earlier document still had in flight is not this page's to
       // wait for (Chrome does not always end it: a body nobody read stayed "in flight" on every later page).
       session.on("Page.frameNavigated", (e: Protocol.Page.FrameNavigatedEvent) => {
         for (const [id, r] of this.inflight) if (r.frameId === e.frame.id && r.loaderId && r.loaderId !== e.frame.loaderId) this.inflight.delete(id);
       }),
-      session.on("Network.loadingFinished", (e) => this.finish(e.requestId)),
+      session.on("Network.loadingFinished", (e) => {
+        const u = this.unread.get(e.requestId);
+        if (u) {
+          this.unread.delete(e.requestId);
+          if (e.encodedDataLength <= REFUSAL_BODY_MAX) this.readRefusal(e.requestId, u);
+        }
+        this.finish(e.requestId);
+      }),
       session.on("Network.loadingFailed", (e: Protocol.Network.LoadingFailedEvent) => {
+        this.unread.delete(e.requestId);
         if (!e.canceled) this.failed++;
         const w = this.writes.get(e.requestId);
         if (w) w.failed = e.canceled ? "canceled" : e.errorText;
@@ -218,6 +346,67 @@ export class NetworkTracker {
       if (now - Math.max(s.lastSent, s.lastReceived) < withinMs) return true;
     }
     return false;
+  }
+
+  /**
+   * A data request's answer: recorded when it is a soft block (classifyRefusal). A refused answer whose headers name no
+   * vendor waits for its body (read once it has finished, only when short), where a CDN's block page names itself.
+   */
+  private refused(requestId: string, r: InflightRequest, type: string, status: number, headers: Record<string, string>): void {
+    if ((type !== "XHR" && type !== "Fetch") || !REFUSED.has(status)) return;
+    const input: RefusalInput = { url: r.url, status, type, headers, ...(r.documentUrl ? { documentUrl: r.documentUrl } : {}) };
+    const where = { ...(r.frameId ? { frameId: r.frameId } : {}), ...(r.loaderId ? { loaderId: r.loaderId } : {}) };
+    const c = classifyRefusal(input);
+    const rec = c ? this.record({ url: r.url, status, ...c, at: Date.now(), ...where }) : undefined;
+    // Its headers name no vendor: a CDN's block page names itself in its body (a bare 403 is otherwise nothing, a bare
+    // 429 a rate limit). A 401 is not read: that is how every signed-out session check is answered.
+    if (rec?.vendor || (status !== 403 && status !== 429) || isNoiseRequest(r.url, r.documentUrl ? hostOf(r.documentUrl) : "")) return;
+    if (this.unread.size >= 20) this.unread.delete(this.unread.keys().next().value!);
+    this.unread.set(requestId, { input, ...where, at: Date.now(), ...(rec ? { rec } : {}) });
+  }
+
+  /** Reads a refused answer's body (it has finished, or a caller is waiting) and records the vendor it names. */
+  private readRefusal(requestId: string, u: UnreadRefusal): void {
+    const where = { ...(u.frameId ? { frameId: u.frameId } : {}), ...(u.loaderId ? { loaderId: u.loaderId } : {}) };
+    const done = this.session
+      .send("Network.getResponseBody", { requestId })
+      .then((b) => (b.base64Encoded ? Buffer.from(b.body, "base64").toString("utf8") : b.body))
+      .catch(() => "")
+      .then((body) => {
+        const c = body ? classifyRefusal({ ...u.input, body }) : null;
+        if (!c?.vendor) return;
+        if (u.rec) Object.assign(u.rec, c);
+        else this.record({ url: u.input.url, status: u.input.status, ...c, at: u.at, ...where });
+      })
+      .finally(() => this.reading.delete(done));
+    this.reading.add(done);
+  }
+
+  private record(r: DataRefusal): DataRefusal {
+    this.refusals.push(r);
+    if (this.refusals.length > 50) this.refusals.shift();
+    return r;
+  }
+
+  /** Soft blocks whose answer came at or after `since` (see DataRefusal), oldest first. */
+  refusalsSince(since = 0): DataRefusal[] {
+    return this.refusals.filter((r) => r.at >= since);
+  }
+
+  /**
+   * Waits (at most `timeoutMs`) for the refused answers' bodies, so `refusalsSince` has the vendors they name. A body
+   * still not finished (a page that never read it) is asked for now: Chrome has a short one by then.
+   */
+  async refusalsRead(timeoutMs = 1_000, now = Date.now()): Promise<void> {
+    for (const [id, u] of this.unread) {
+      if (now - u.at < 200) continue;
+      this.unread.delete(id);
+      this.readRefusal(id, u);
+    }
+    if (!this.reading.size) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all([...this.reading]), new Promise<void>((r) => (timer = setTimeout(r, timeoutMs)))]);
+    clearTimeout(timer);
   }
 
   private finish(requestId: string): void {

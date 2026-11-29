@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CDPSession } from "@pilotfish/cdp";
-import { BODY_GRACE_MS, isMainDocument, isNoiseRequest, NetworkTracker, publicSiteOf, siteOf } from "./network.js";
+import { BODY_GRACE_MS, classifyRefusal, isMainDocument, isNoiseRequest, NetworkTracker, publicSiteOf, siteOf } from "./network.js";
 
 describe("a main-frame document is never noise (row 7)", () => {
   /** A tracker on a fake session: `emit` delivers CDP events to it. */
@@ -161,5 +161,134 @@ describe("NetworkTracker: WebSockets (9 Nov, Wolfram|Alpha's results come as fra
     emit("Network.requestWillBeSent", { requestId: "1", type: "WebSocket", request: { url: "wss://x.example/ws", method: "GET" } });
     emit("Network.webSocketCreated", { requestId: "1", url: "wss://x.example/ws" });
     expect(tracker.pendingCount()).toBe(0);
+  });
+});
+
+describe("soft blocks: a page's own data request a bot manager refused (classifyRefusal)", () => {
+  const doc = "https://www.shop.example/search?q=dal";
+  const api = "https://api.shop.example/listing-svc/v1/products?q=dal";
+  const fetchOf = (url: string, status: number, headers: Record<string, string> = {}, body?: string) => ({ url, status, type: "Fetch", documentUrl: doc, headers, ...(body !== undefined ? { body } : {}) });
+  // A CDN's own "Access Denied" (its reference entity-encoded, as such pages write it).
+  const DENIED = `<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD><BODY><H1>Access Denied</H1>You don't have permission to access "http&#58;&#47;&#47;api&#46;shop&#46;example&#47;" on this server.<P>Reference&#32;&#35;18&#46;2d351ab8&#46;1764400000&#46;5f3c2a1</BODY></HTML>`;
+
+  it("first party against third party: the page's own API refused at the CDN's edge is one, an ad network's is not", () => {
+    expect(classifyRefusal(fetchOf(api, 403, { Server: "AkamaiGHost" }))).toEqual({ vendor: "akamai", signal: "server: AkamaiGHost" });
+    expect(classifyRefusal({ ...fetchOf(api, 403, { server: "AkamaiGHost" }), type: "XHR" })?.vendor).toBe("akamai");
+    expect(classifyRefusal(fetchOf("https://cdn.adnet.example/v1/slot", 403, { server: "AkamaiGHost" }))).toBeNull();
+    expect(classifyRefusal(fetchOf("https://cdn.adnet.example/v1/slot", 403, {}, DENIED))).toBeNull();
+  });
+
+  it("a signed-out 401 or a bare 403 is not one; a bot manager's 403 is, on any endpoint, and so is a marked 401", () => {
+    expect(classifyRefusal(fetchOf("https://www.shop.example/api/session", 401, { "www-authenticate": "Bearer" }))).toBeNull();
+    expect(classifyRefusal(fetchOf("https://www.shop.example/api/v1/account/orders", 401))).toBeNull();
+    expect(classifyRefusal(fetchOf(api, 401))).toBeNull();
+    expect(classifyRefusal(fetchOf(api, 403, {}, "Forbidden"))).toBeNull();
+    expect(classifyRefusal(fetchOf(api, 403, { "content-type": "application/json" }, '{"error":"csrf token missing"}'))).toBeNull();
+    expect(classifyRefusal(fetchOf("https://www.shop.example/api/session", 403, { "cf-mitigated": "challenge" }))).toEqual({ vendor: "cloudflare", signal: "cf-mitigated: challenge" });
+    expect(classifyRefusal(fetchOf("https://www.shop.example/api/session", 401, { "x-datadome": "protected" }))?.vendor).toBe("datadome");
+  });
+
+  it("a vendor its body alone names: the CDN's Access Denied with its reference (entity-encoded), and the others' block answers", () => {
+    expect(classifyRefusal(fetchOf(api, 403))).toBeNull();
+    expect(classifyRefusal(fetchOf(api, 403, {}, DENIED))).toEqual({ vendor: "akamai", signal: "body: Access Denied … Reference #" });
+    expect(classifyRefusal(fetchOf(api, 403, {}, '{"url":"https://geo.captcha-delivery.com/captcha/?initialCid=abc&cid=def"}'))?.vendor).toBe("datadome");
+    expect(classifyRefusal(fetchOf(api, 403, {}, '{"appId":"PXabc123","jsClientSrc":"/abc123/init.js","blockScript":"/abc123/captcha/captcha.js"}'))?.vendor).toBe("human");
+    expect(classifyRefusal(fetchOf(api, 403, {}, "<html><body>Request unsuccessful. Incapsula incident ID: 123-456</body></html>"))?.vendor).toBe("imperva");
+    expect(classifyRefusal(fetchOf(api, 403, {}, "<title>Attention Required!</title><h1>Sorry, you have been blocked</h1><p>Cloudflare Ray ID: 8d3f1a2b3c4d5e6f</p>"))?.vendor).toBe("cloudflare");
+  });
+
+  it("each vendor's headers, and AWS WAF's own statuses", () => {
+    expect(classifyRefusal(fetchOf(api, 405, { "x-amzn-waf-action": "captcha" }))).toEqual({ vendor: "aws-waf", signal: "x-amzn-waf-action: captcha" });
+    expect(classifyRefusal(fetchOf(api, 202, { "x-amzn-waf-action": "challenge" }))?.vendor).toBe("aws-waf");
+    expect(classifyRefusal(fetchOf(api, 202))).toBeNull();
+    expect(classifyRefusal(fetchOf(api, 405))).toBeNull();
+    expect(classifyRefusal(fetchOf(api, 403, { "x-dd-b": "1" }))?.vendor).toBe("datadome");
+    expect(classifyRefusal(fetchOf(api, 403, { "x-px-block": "1" }))?.vendor).toBe("human");
+    expect(classifyRefusal(fetchOf(api, 429, { "x-kpsdk-ct": "abc" }))?.vendor).toBe("kasada");
+    expect(classifyRefusal(fetchOf(api, 403, { "X-Iinfo": "8-123-0 0NNN" }))?.vendor).toBe("imperva");
+    // An origin's own 403 through a CDN names no vendor of its own: none.
+    expect(classifyRefusal(fetchOf(api, 403, { server: "cloudflare", "cf-ray": "8d3f1a2b3c4d5e6f-AMS" }, "Forbidden"))).toBeNull();
+    // A 200 is never one, whatever it carries.
+    expect(classifyRefusal(fetchOf(api, 200, { server: "AkamaiGHost" }))).toBeNull();
+  });
+
+  it("a bare 429 is a rate limit off account endpoints; a page load, a script and telemetry are never one", () => {
+    expect(classifyRefusal(fetchOf(api, 429))).toEqual({ signal: "429" });
+    expect(classifyRefusal(fetchOf("https://www.shop.example/api/session", 429))).toBeNull();
+    expect(classifyRefusal({ ...fetchOf("https://www.shop.example/search", 403, { server: "AkamaiGHost" }), type: "Document" })).toBeNull();
+    expect(classifyRefusal({ ...fetchOf("https://www.shop.example/app.js", 403, { server: "AkamaiGHost" }), type: "Script" })).toBeNull();
+    expect(classifyRefusal(fetchOf("https://www.shop.example/analytics/collect", 403, { server: "AkamaiGHost" }))).toBeNull();
+  });
+});
+
+describe("NetworkTracker: soft blocks recorded from the page's own requests", () => {
+  const fake = (bodies: Record<string, string> = {}) => {
+    const handlers = new Map<string, (e: unknown) => void>();
+    const reads: string[] = [];
+    const session = {
+      on: (event: string, fn: (e: unknown) => void) => (handlers.set(event, fn), () => handlers.delete(event)),
+      send: async (method: string, p: { requestId: string }) => {
+        if (method !== "Network.getResponseBody") throw new Error(method);
+        reads.push(p.requestId);
+        if (!(p.requestId in bodies)) throw new Error("No resource with given identifier found");
+        return { body: bodies[p.requestId]!, base64Encoded: false };
+      },
+    };
+    const tracker = new NetworkTracker(session as never);
+    const emit = (event: string, e: unknown) => handlers.get(event)?.(e);
+    const doc = "https://www.shop.example/search";
+    const request = (id: string, url: string, status: number, headers: Record<string, string> = {}, type = "Fetch") => {
+      emit("Network.requestWillBeSent", { requestId: id, type, frameId: "MAIN", loaderId: "DOC1", documentURL: doc, request: { url, method: "GET" } });
+      emit("Network.responseReceived", { requestId: id, type, response: { url, status, headers } });
+    };
+    return { tracker, emit, request, reads };
+  };
+  const DENIED = "<H1>Access Denied</H1>You don't have permission to access this.<P>Reference #18.2d351ab8.1764400000.5f3c2a1";
+
+  it("a refusal its headers name is recorded at once, with the document that made it", () => {
+    const { tracker, request, reads } = fake();
+    request("1", "https://www.shop.example/listing-svc/v1/products", 403, { server: "AkamaiGHost" });
+    expect(tracker.refusalsSince()).toMatchObject([{ url: "https://www.shop.example/listing-svc/v1/products", status: 403, vendor: "akamai", frameId: "MAIN", loaderId: "DOC1" }]);
+    expect(reads).toEqual([]);
+  });
+
+  it("a bare 403 is read once it has finished, and recorded only when its body names a bot manager", async () => {
+    const { tracker, emit, request, reads } = fake({ "1": DENIED, "2": '{"error":"forbidden"}' });
+    request("1", "https://www.shop.example/listing-svc/v1/products", 403);
+    request("2", "https://www.shop.example/api/v1/flags", 403);
+    expect(tracker.refusalsSince()).toEqual([]);
+    emit("Network.loadingFinished", { requestId: "1", encodedDataLength: 711 });
+    emit("Network.loadingFinished", { requestId: "2", encodedDataLength: 21 });
+    await tracker.refusalsRead();
+    expect(reads.sort()).toEqual(["1", "2"]);
+    expect(tracker.refusalsSince()).toMatchObject([{ status: 403, vendor: "akamai", signal: "body: Access Denied … Reference #" }]);
+  });
+
+  it("a body the page never read (no loadingFinished) is asked for when a caller waits; a long body is never read", async () => {
+    const { tracker, emit, request, reads } = fake({ "1": DENIED, "2": DENIED });
+    request("1", "https://www.shop.example/listing-svc/v1/products", 403);
+    request("2", "https://www.shop.example/listing-svc/v1/facets", 403);
+    emit("Network.loadingFinished", { requestId: "2", encodedDataLength: 200_000 });
+    // Answered just now: left for its loadingFinished.
+    await tracker.refusalsRead(1_000);
+    expect(reads).toEqual([]);
+    await tracker.refusalsRead(1_000, Date.now() + 500);
+    expect(reads).toEqual(["1"]);
+    expect(tracker.refusalsSince().map((r) => r.url)).toEqual(["https://www.shop.example/listing-svc/v1/products"]);
+  });
+
+  it("a signed-out 401 and another site's refusal are neither recorded nor read; a bare 429 is recorded and named by its body", async () => {
+    const { tracker, emit, request, reads } = fake({ "3": '{"url":"https://geo.captcha-delivery.com/captcha/?cid=x"}' });
+    request("1", "https://www.shop.example/api/session", 401);
+    request("2", "https://cdn.adnet.example/slot", 403, { server: "AkamaiGHost" });
+    emit("Network.loadingFinished", { requestId: "1", encodedDataLength: 30 });
+    emit("Network.loadingFinished", { requestId: "2", encodedDataLength: 300 });
+    request("3", "https://www.shop.example/api/v1/list", 429);
+    expect(tracker.refusalsSince()).toMatchObject([{ status: 429, signal: "429" }]);
+    expect(tracker.refusalsSince()[0]!.vendor).toBeUndefined();
+    emit("Network.loadingFinished", { requestId: "3", encodedDataLength: 60 });
+    await tracker.refusalsRead();
+    expect(reads).toEqual(["3"]);
+    expect(tracker.refusalsSince()).toMatchObject([{ status: 429, vendor: "datadome" }]);
   });
 });

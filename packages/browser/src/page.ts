@@ -20,7 +20,7 @@ import type { CDPSession, Protocol } from "@pilotfish/cdp";
 import { CDPError } from "@pilotfish/cdp";
 import type { Browser } from "./browser.js";
 import { NetworkTracker, waitForNetworkIdle, isNoiseRequest, isMainDocument, siteOf, PROXY_ERROR_HEADER, type RequestInfo } from "./network.js";
-import type { WriteRequest } from "./network.js";
+import type { DataRefusal, WriteRequest } from "./network.js";
 import { describeKey, parseShortcut, type KeyDescriptor } from "./keys.js";
 import { READ_ONLY_GUARD } from "./write-guard.js";
 import { inputDriver, type InputDriver } from "./input-driver.js";
@@ -1309,6 +1309,23 @@ export class Page {
   writesSince(since: number): WriteRequest[] {
     const host = safeHost(this.url);
     return this.frames().flatMap((f) => f.network.writesSince(since, host));
+  }
+
+  /**
+   * Soft blocks on the page the tab shows now (DataRefusal): its own site's data requests a bot manager refused (or
+   * rate-limited), made by the current document (a main-frame request of an earlier document is not this page's),
+   * answered at or after `since`, across all frames. Waits up to `readMs` for short refused bodies to name their vendor.
+   */
+  async dataRefusals(since = 0, readMs = 1_000): Promise<DataRefusal[]> {
+    const frames = this.frames();
+    await Promise.all(frames.map((f) => f.network.refusalsRead(readMs)));
+    const site = siteOf(safeHost(this.url));
+    if (!site) return [];
+    const doc = this.documentId;
+    return frames
+      .flatMap((f) => f.network.refusalsSince(since))
+      .filter((r) => siteOf(safeHost(r.url)) === site && !(r.frameId === this.main.frameId && doc && r.loaderId && r.loaderId !== doc))
+      .sort((a, b) => a.at - b.at);
   }
 
   /**
