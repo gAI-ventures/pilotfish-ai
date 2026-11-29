@@ -44,6 +44,27 @@ describe("stall rules", () => {
     expect(w.sameUrlLoop()).toBe(true);
   });
 
+  it("a dialog worked on one page (open, choose, +, add) is progress; the same dialog opened and closed again and again is not", () => {
+    // 29 Nov, live: a pack-size dialog on a results page read as four clicks that set nothing, and the run climbed.
+    const t = new StallTracker();
+    const page = "https://shop.test/search?q=bread";
+    const step = (ref: string, added: string[] = [], writes: Array<{ method: string; url: string; ok: boolean }> = []) =>
+      t.record(`click ${ref}`, page, { ...ev(page, page), added, writes });
+    step("e4", ["button Choose 400 g", "button Choose 800 g", "button + ", "button Add to cart"]);
+    step("e8");
+    step("e10");
+    step("e13", [], [{ method: "POST", url: "https://shop.test/api/cart?x=1", ok: true }]);
+    expect(t.sameUrlLoop()).toBe(false);
+    // The same dialog opened and closed four times draws nothing new after the first.
+    const u = new StallTracker();
+    for (const ref of ["e4", "e20", "e4", "e20"]) u.record(`click ${ref}`, page, { ...ev(page, page), added: ref === "e4" ? ["button Choose 400 g"] : [] });
+    expect(u.sameUrlLoop()).toBe(true);
+    // A failed write is no progress.
+    const w = new StallTracker();
+    for (const ref of ["e1", "e2", "e3", "e4"]) w.record(`click ${ref}`, page, { ...ev(page, page), writes: [{ method: "POST", url: "https://shop.test/api/cart", ok: false }] });
+    expect(w.sameUrlLoop()).toBe(true);
+  });
+
   it("replays T5: a productive form fill ending in a late-committing submit does not stall", () => {
     // T5 (30 Oct) flagged "stall (loop)" at the end of a form fill: the submit's URL was read before
     // its navigation committed. Now each action is recorded with the URL its evidence settled on.

@@ -8798,7 +8798,7 @@ export function mayShowEmpty(snap: Pick<Snapshot, "nodes">): boolean {
 }
 
 /** What an action's evidence says about where it ended and what it set (the stall rules read it). */
-type StallEvidence = Pick<ActionEvidence, "navigated" | "urlBefore" | "urlAfter" | "valueChanges" | "stateChanges">;
+type StallEvidence = Pick<ActionEvidence, "navigated" | "urlBefore" | "urlAfter" | "valueChanges" | "stateChanges"> & Partial<Pick<ActionEvidence, "added" | "writes">>;
 
 /**
  * Whether a run is getting anywhere, from its actions: the URL each one ended on (read from its
@@ -8820,6 +8820,13 @@ export class StallTracker {
     let gain = false;
     for (const v of ev?.valueChanges ?? []) gain = this.add(`${v.ref}=${v.to}`) || gain;
     for (const s of ev?.stateChanges ?? []) if (/ (checked|selected): /.test(s)) gain = this.add(s.replace(/: \w+ → /, "=")) || gain;
+    // Controls the page drew for the first time (a dialog's choices, a cart line) and a first-party write the site took (an
+    // add to cart) are progress too: a pack-size dialog worked on one results page (Add, a size, +, Add to cart) read as
+    // four clicks that set nothing and climbed to a stronger model for the last two steps (29 Nov, live, 8x the cost). The
+    // same controls drawn again, or the same write sent again, are not new: a dialog opened and closed over and over still
+    // reads as a loop, as does one control pressed again and again (two targets or fewer).
+    for (const a of ev?.added ?? []) gain = this.add(`drawn:${a}`) || gain;
+    for (const w of ev?.writes ?? []) if (w.ok) gain = this.add(`wrote:${w.method} ${w.url.split("?")[0]}`) || gain;
     const moved = !!ev && (ev.navigated || ev.urlAfter !== ev.urlBefore);
     const last = this.sameUrl.at(-1);
     if (moved || (last && last.url !== url)) this.sameUrl = [];
