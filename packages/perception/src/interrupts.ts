@@ -1346,9 +1346,11 @@ function detectOtp(m: Model, v: View, inIssuerFrame = false): OtpFinding | null 
       strong,
     };
   };
-  // 1) autocomplete=one-time-code.
+  // 1) autocomplete=one-time-code. Boxes of one character with the hint on only some of them (29 Nov: six boxes, the
+  // hint on the first alone) are a row: the row below decides, so the whole code is never typed into one box.
   const ac = candidates.filter((i) => i.ac.includes("one-time-code"));
-  if (ac.length) {
+  const partRow = ac.length > 0 && ac.length < 4 && ac.every(oneCharBox);
+  if (ac.length && !partRow) {
     const split = ac.length >= 4 && ac.every(oneCharBox);
     return build(ac, [`autocomplete=one-time-code${split ? ` ×${ac.length}` : ""}`], true, split ? ac.length : undefined);
   }
@@ -1378,12 +1380,14 @@ function detectOtp(m: Model, v: View, inIssuerFrame = false): OtpFinding | null 
         const ws = g.map((i) => i.node.rect!.width);
         if (g.some(narrow) && Math.max(...ws) > Math.min(...ws) * 1.5) continue;
         const sorted = [...g].sort((a, b) => a.node.rect!.x - b.node.rect!.x);
-        const ctx = textCue || authContext(m, v) || g.every(digitsOnlyOf) || inIssuerFrame;
+        const ctx = textCue || authContext(m, v) || g.every(digitsOnlyOf) || inIssuerFrame || (partRow && g.some((i) => ac.includes(i)));
         if (!ctx) continue;
-        return build(sorted, [`${g.length} single-character inputs in a row`, ...(textCue ? ["code prompt text"] : [])], true, g.length);
+        return build(sorted, [`${g.length} single-character inputs in a row`, ...(partRow && g.some((i) => ac.includes(i)) ? ["autocomplete=one-time-code on one of them"] : []), ...(textCue ? ["code prompt text"] : [])], true, g.length);
       }
     }
   }
+  // Hinted boxes that make no row: the hint alone, as before.
+  if (partRow) return build(ac, ["autocomplete=one-time-code"], true);
   // 3) A code-named field with a 4–8 maxlength.
   const named = candidates.filter((i) => OTP_NAME.test(i.tokens) && !OTP_NAME_EXCLUDE.test(i.tokens));
   const sized = named.find((i) => i.maxLength !== null && i.maxLength >= 4 && i.maxLength <= 8);

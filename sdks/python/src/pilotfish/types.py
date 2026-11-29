@@ -48,6 +48,8 @@ class TaskRequest(TypedDict, total=False):
     stealth: bool
     solve: bool
     askMode: Literal["auto", "manual", "accept_all"]
+    #: How hard the task thinks and checks: "low", "medium", "high" (the default) or "extra". Kept by follow-ups.
+    reasoning: Literal["low", "medium", "high", "extra"]
     proxy: str
     webhookUrl: str
     outputSchema: Dict[str, Any]
@@ -189,6 +191,9 @@ class FollowUpRequest(TypedDict, total=False):
     outputSchema: Optional[Dict[str, Any]]
     files: List[UploadFile]
     login: Dict[str, Any]
+    askMode: Literal["auto", "manual", "accept_all"]
+    #: This turn's reasoning; omitted keeps the session's.
+    reasoning: Literal["low", "medium", "high", "extra"]
 
 
 class BatchRequest(TypedDict, total=False):
@@ -307,6 +312,7 @@ class SavedTaskOptions(TypedDict, total=False):
     stealth: bool
     solve: bool
     askMode: Literal["auto", "manual", "accept_all"]
+    reasoning: Literal["low", "medium", "high", "extra"]
     outputSchema: Dict[str, Any]
 
 

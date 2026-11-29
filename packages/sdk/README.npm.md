@@ -63,6 +63,16 @@ How much a task asks the person: `askMode: "auto"` (the default, only what it ca
 `"manual"` (also every choice the task leaves open) or `"accept_all"` (decides every choice itself from the task, the
 session and the site). Sign-ins, codes and final steps the person hasn't approved stay theirs in every mode.
 
+How hard a task thinks and checks: `reasoning: "low"` (cheapest and quickest: one cheap check at the end),
+`"medium"`, `"high"` (the default: a cheap check first and a stronger one when in doubt, the plan revised when an
+answer is rejected or the run stalls, a stronger model for a few steps on a stall) or `"extra"` (a stronger model does
+the task, every milestone is checked, a second judge settles disagreements). A follow-up keeps the session's unless it
+sets its own; with a picked `model`, that model does every step.
+
+```ts
+await pf.tasks.run({ task: "Compare the three cheapest 65-inch TVs on example.com", reasoning: "extra" });
+```
+
 Also: `get`, `list` (one page) and `iterate` (all pages), `events`, `pause` / `resume` (take the browser and hand it
 back), `rerun`, `thread` (the whole session), `files` and `downloadFile`, `frames`, `replayMp4`, `deleteSession`.
 

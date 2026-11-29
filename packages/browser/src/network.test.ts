@@ -1,5 +1,91 @@
 import { describe, expect, it } from "vitest";
-import { isNoiseRequest, siteOf } from "./network.js";
+import type { CDPSession } from "@pilotfish/cdp";
+import { BODY_GRACE_MS, isMainDocument, isNoiseRequest, NetworkTracker, publicSiteOf, siteOf } from "./network.js";
+
+describe("a main-frame document is never noise (row 7)", () => {
+  /** A tracker on a fake session: `emit` delivers CDP events to it. */
+  function tracker() {
+    const handlers = new Map<string, (e: unknown) => void>();
+    const session = { on: (name: string, fn: (e: unknown) => void) => (handlers.set(name, fn), () => handlers.delete(name)) } as unknown as CDPSession;
+    const t = new NetworkTracker(session);
+    const emit = (name: string, e: unknown) => handlers.get(name)?.(e);
+    return { t, emit };
+  }
+  const sent = (requestId: string, url: string, type: string, frameId: string) => ({ requestId, type, frameId, request: { url, method: "GET" } });
+
+  it("tells the main frame's document from an iframe's and from other requests", () => {
+    expect(isMainDocument({ type: "Document", frameId: "MAIN" }, "MAIN")).toBe(true);
+    expect(isMainDocument({ type: "Document", frameId: "AD" }, "MAIN")).toBe(false);
+    expect(isMainDocument({ type: "XHR", frameId: "MAIN" }, "MAIN")).toBe(false);
+    expect(isMainDocument(undefined, "MAIN")).toBe(false);
+  });
+
+  it("a filter that exempts it still counts a link to another site while it is in flight", () => {
+    const { t, emit } = tracker();
+    const since = Date.now() - 1;
+    const page = "shop.test";
+    emit("Network.requestWillBeSent", sent("1", "https://other.test/landing", "Document", "MAIN"));
+    emit("Network.requestWillBeSent", sent("2", "https://ads.other.test/frame", "Document", "AD"));
+    emit("Network.requestWillBeSent", sent("3", "https://cdn.other.test/x.js", "Script", "MAIN"));
+    const urlOnly = (u: string) => isNoiseRequest(u, page);
+    const withDocs = (u: string, r: { type: string; frameId?: string }) => !isMainDocument(r, "MAIN") && isNoiseRequest(u, page);
+    // Before: every request to another site was noise, the page load included.
+    expect(t.requestsSince(since, urlOnly)).toBe(0);
+    expect(t.pendingSince(since, urlOnly)).toBe(0);
+    // Now: the main frame's document counts (only it).
+    expect(t.requestsSince(since, withDocs)).toBe(1);
+    expect(t.pendingSince(since, withDocs)).toBe(1);
+    emit("Network.loadingFinished", { requestId: "1" });
+    expect(t.pendingSince(since, withDocs)).toBe(0);
+  });
+});
+
+describe("requests the page no longer waits for (29 Nov realtasks: an unread POST cost every later action 6-9 s)", () => {
+  function tracker() {
+    const handlers = new Map<string, (e: unknown) => void>();
+    const session = { on: (name: string, fn: (e: unknown) => void) => (handlers.set(name, fn), () => handlers.delete(name)) } as unknown as CDPSession;
+    return { t: new NetworkTracker(session), emit: (name: string, e: unknown) => handlers.get(name)?.(e) };
+  }
+  const sent = (requestId: string, type: string, loaderId: string, method = "GET") => ({ requestId, type, frameId: "F", loaderId, request: { url: `https://shop.test/${requestId}`, method } });
+
+  it("a request answered (headers in) whose body nobody reads stops counting after BODY_GRACE_MS", () => {
+    const { t, emit } = tracker();
+    const t0 = Date.now();
+    emit("Network.requestWillBeSent", sent("add", "Fetch", "L1", "POST"));
+    expect(t.pendingData(t0)).toBe(1);
+    emit("Network.responseReceived", { requestId: "add", response: { status: 200 } });
+    // Its body may still be on its way for a moment: still pending.
+    expect(t.pendingData(Date.now())).toBe(1);
+    // No loadingFinished ever comes (the page never read it): past the grace, nothing to wait for.
+    const later = Date.now() + BODY_GRACE_MS + 1;
+    expect(t.pendingData(later)).toBe(0);
+    expect(t.pendingCount(later)).toBe(0);
+    expect(t.pendingSince(t0, undefined, later)).toBe(0);
+    expect(t.inflightTotal(later)).toBe(0);
+    // The write has its server answer: its status.
+    expect(t.writesSince(t0, "shop.test")[0]?.status).toBe(200);
+  });
+
+  it("a frame's new document leaves what the earlier document had in flight behind", () => {
+    const { t, emit } = tracker();
+    emit("Network.requestWillBeSent", sent("poll", "XHR", "L1"));
+    emit("Network.requestWillBeSent", sent("doc2", "Document", "L2"));
+    expect(t.pendingData()).toBe(1);
+    emit("Page.frameNavigated", { frame: { id: "F", loaderId: "L2", url: "https://shop.test/next" } });
+    expect(t.pendingData()).toBe(0);
+    // The new document's own request stays until it finishes.
+    expect(t.pendingCount()).toBe(1);
+  });
+});
+
+describe("publicSiteOf", () => {
+  it("is the registrable domain under a public suffix, else null", () => {
+    expect(publicSiteOf("www.shop.example.co.uk")).toBe("example.co.uk");
+    expect(publicSiteOf("node.js")).toBeNull();
+    expect(publicSiteOf("localhost")).toBeNull();
+    expect(publicSiteOf("127.0.0.1")).toBeNull();
+  });
+});
 
 describe("siteOf", () => {
   it("keeps the registrable part, including short second-level labels", () => {

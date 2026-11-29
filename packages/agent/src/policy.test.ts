@@ -118,7 +118,7 @@ const PAY_UP_TO_200: PreApproval = { kinds: ["pay"], maxAmount: 200, currency: "
 
 /** The shape agent.ts passes for a ref click: the verdict is judged on the target's own text. */
 function clickOn(target: string, opts: DefaultPolicyOptions = {}, extra: Partial<ActionContext> = {}): Promise<PolicyDecision> | PolicyDecision {
-  return new DefaultPolicy(opts).check({ tool: "click", input: { ref: "e1" }, url: "https://shop.example.com/cart", target: `<button>${target}</button>`, task: "buy a gift card", ...extra });
+  return new DefaultPolicy(opts).check({ tool: "click", input: { ref: "e1" }, url: "https://shop.example.com/account", target: `<button>${target}</button>`, task: "buy a gift card", ...extra });
 }
 
 /** Narrow the union so a test can read `write` / `reason` without casts. */
@@ -485,11 +485,11 @@ describe("a trial run before a schedule (11 Nov)", () => {
 });
 
 describe("checkout and corrections", () => {
-  it("going to the checkout page is no payment; paying, placing the order and a bare Checkout still are", async () => {
+  it("going to the checkout page is no payment, a bare Checkout included (29 Nov: a run told to stop at the payment page was asked to confirm a payment there); paying and placing the order still are", async () => {
     const p = new DefaultPolicy();
     const at = (label: string) => p.check({ tool: "click", input: { ref: "e1" }, url: "https://shop.example/checkout", target: `[e1]<button type="submit">${label}</button>` } as never);
-    for (const label of ["Proceed to Checkout", "Go to checkout", "Continue to Checkout"]) expect([label, (await at(label)).kind]).toEqual([label, "allow"]);
-    for (const label of ["Pay & Confirm Booking", "Place order", "Checkout", "Secure checkout", "Buy now"]) expect([label, (await at(label)).kind]).toEqual([label, "confirm"]);
+    for (const label of ["Proceed to Checkout", "Go to checkout", "Continue to Checkout", "Checkout", "Secure checkout", "Check out"]) expect([label, (await at(label)).kind]).toEqual([label, "allow"]);
+    for (const label of ["Pay & Confirm Booking", "Place order", "Checkout & pay", "Buy now", "Confirm order"]) expect([label, (await at(label)).kind]).toEqual([label, "confirm"]);
   });
 
   it("a message asks for a step of its own, or holds one back", () => {
@@ -600,5 +600,97 @@ describe("notifyAtPay", () => {
     const { notifyAtPay } = await import("./policy.js");
     for (const t of ["add 55% dark chocolate and notify me at payment", "tell me when you reach checkout", "ping me before paying", "select upi as payment and show here for payment", "alert me at the payment page"]) expect(notifyAtPay(t)).toBe(true);
     for (const t of ["go to checkout and stop before paying", "don't pay", "pay with my saved card", "notify me when the price drops"]) expect(notifyAtPay(t)).toBe(false);
+  });
+});
+
+describe("the step words are read on what a control says, never its attributes or href (29 Nov review)", () => {
+  const at = (target: string, extra: Partial<ActionContext> = {}) => new DefaultPolicy().check({ tool: "click", input: { ref: "e1" }, url: "https://www.example.com/", target, task: "read the story", ...extra });
+
+  it("a link whose href holds /post/ or /checkout/ is no send or pay step; its label decides", async () => {
+    expect((await at('[e4]<a href="/post/123-how-it-works">How it works</a>')).kind).toBe("allow");
+    expect((await at('[e5]<a href="/checkout/cart">View cart (2)</a>')).kind).toBe("allow");
+    expect((await at('[e6]<a href="/delete-account-help" class="send-share">Help centre</a>')).kind).toBe("allow");
+    // The same links whose words name the step still ask.
+    expect(confirm(await at('[e4]<a href="/post/new">Post</a>')).write).toBe("send");
+    expect(confirm(await at('[e5]<a href="/checkout/place">Place order</a>')).write).toBe("pay");
+    // A button's value attribute is not its label; a submit input's value is.
+    expect((await at('<button name="action" value="delete">Save draft</button>')).kind).toBe("allow");
+    expect(confirm(await at('<input type="submit" value="Place order" />')).write).toBe("pay");
+    // An icon-only control with no words is read by how the page names it in code.
+    expect(confirm(await at('<button data-testid="send-message" />')).write).toBe("send");
+  });
+
+  it("Enter is judged by its form's submit buttons, never the form's address", async () => {
+    const press = (target: string) => new DefaultPolicy().check({ tool: "press", input: { key: "Enter" }, url: "https://www.example.com/", target, task: "t" });
+    expect((await press('[e2]<input type="search" placeholder="Search" />; submits a form: Search -> /posts/search')).kind).toBe("allow");
+    expect(confirm(await press('[e2]<textarea placeholder="Write a comment" />; submits a form: Post -> /comments')).write).toBe("send");
+    expect(confirm(await press('Enter; activates the focused button: "Pay now"')).write).toBe("pay");
+  });
+
+  it("pay and order words that went through unasked: make payment, pay now, order now, submit order, complete purchase, subscribe, donate, and their equivalents", async () => {
+    for (const label of ["Make payment", "Make a payment", "Pay now", "Order now", "Submit order", "Submit your order", "Complete purchase", "Complete payment", "Place your order", "Start membership", "Donate", "Donate now", "Buy it now", "Authorize payment"]) {
+      expect(confirm(await clickOn(label)).write, label).toBe("pay");
+    }
+    for (const label of ["Jetzt bestellen", "Spenden", "Pedir ahora", "Faire un don", "Ordina ora", "Bestel nu", "Zamów teraz", "Sipariş ver", "Pesan sekarang", "立即下单", "今すぐ注文", "दान करें"]) {
+      expect(confirm(await clickOn(label)).write, label).toBe("pay");
+    }
+    expect(confirm(await clickOn("Send money")).write).toBe("transfer");
+    // A bare subscribe is a newsletter or a channel unless money is in view: an amount in its words, or an order total.
+    const total: Partial<ActionContext> = { pageTotal: async () => ({ value: 9.99, currency: "USD", text: "$9.99" }) };
+    for (const label of ["Subscribe", "Subscribe now", "Abonnieren", "Suscribirse", "구독하기"]) {
+      expect((await clickOn(label)).kind, label).toBe("allow");
+      expect(confirm(await clickOn(label, {}, total)).write, `${label} with a total`).toBe("pay");
+    }
+    expect(confirm(await clickOn("Subscribe for $4.99/month")).write).toBe("pay");
+    expect(confirm(await clickOn("Start subscription")).write).toBe("pay");
+    expect(confirm(await clickOn("Subscribe and pay")).write).toBe("pay");
+    // Not steps: going to pay, reading about it, and the opposite.
+    for (const label of ["Payment methods", "Proceed to Checkout", "My orders", "Order history"]) expect((await clickOn(label)).kind, label).toBe("allow");
+    expect(confirm(await clickOn("Unsubscribe")).write).toBe("cancel");
+  });
+
+  it("sign-in codes and filters taken off are no steps: a chip's × in a filter group, a filter with an amount in its words", async () => {
+    for (const label of ["Send code", "Get OTP", "Resend code", "Send OTP"]) expect((await clickOn(label)).kind, label).toBe("allow");
+    expect((await clickOn("Remove filter: under $50")).kind).toBe("allow");
+    expect((await clickOn("Remove Brand: Acme filter")).kind).toBe("allow");
+    // A bare "Remove Acme" asks, unless it sits in a group the page names as filters.
+    expect(confirm(await at('<button aria-label="Remove Acme">Acme ×</button>')).write).toBe("delete");
+    expect((await at('<button aria-label="Remove Acme">Acme ×</button>', { within: "Applied filters" })).kind).toBe("allow");
+    expect(confirm(await at("<button>Delete account</button>", { within: "Applied filters" })).write).toBe("delete");
+    // The page's own title or heading is no group around the control: a delete on a page called "Filters" asks.
+    expect(confirm(await at("[e5]<button>Delete draft</button>", { page: "Filters; Filters" })).write).toBe("delete");
+    expect(confirm(await at('<button aria-label="Remove Acme">Acme ×</button>', { page: "Refine results" })).write).toBe("delete");
+  });
+
+  it("in a cart a bare Remove or Delete takes an item out, and a stepper's minus is one fewer: cart edits, never asked (29 Nov, live: \"replace X with Y, keep the rest\" asked to confirm Remove)", async () => {
+    const basket = (target: string, extra: Partial<ActionContext> = {}) => new DefaultPolicy().check({ tool: "click", input: { ref: "e1" }, url: "https://pantry.example/basket", target, task: "t", ...extra });
+    expect(allow(await basket("[e7]<button>Remove</button>"))).toMatchObject({ cartEdit: true });
+    expect(allow(await basket("[e7]<a>Delete</a>"))).toMatchObject({ cartEdit: true });
+    // The cart named by the page's heading or a group around the control, wherever its address points.
+    expect(allow(await at("[e7]<button>Remove</button>", { within: "Cart items; Your basket — Pantry" }))).toMatchObject({ cartEdit: true });
+    expect(allow(await at("[e7]<button>Remove</button>", { page: "Your basket — Pantry; Your basket" }))).toMatchObject({ cartEdit: true });
+    expect(confirm(await at("[e7]<button>Remove payment method</button>", { page: "Your basket" })).write).toBe("delete");
+    expect(allow(await at('[e3]<button aria-label="One less Olive Oil 500 ml">−</button>'))).toMatchObject({ cartEdit: true });
+    expect(allow(await at("[e3]<button>−</button>"))).toMatchObject({ cartEdit: true });
+    // Not an item: an account's own things, and the steps that name themselves, ask in a cart as anywhere.
+    expect(confirm(await basket("[e7]<button>Remove payment method</button>")).write).toBe("delete");
+    expect(confirm(await basket("[e7]<button>Delete account</button>")).write).toBe("delete");
+    expect(confirm(await at("[e7]<button>Remove</button>")).write).toBe("delete");
+  });
+
+  it("an allow names the final step it lets through: a pre-approved kind, a cart removal", async () => {
+    expect(allow(await clickOn("Place order", { preApproved: { kinds: ["pay"] } }))).toMatchObject({ write: "pay" });
+    expect(allow(await clickOn("Pay $45.00", { preApproved: PAY_UP_TO_200 }))).toMatchObject({ write: "pay" });
+    expect(allow(await clickOn("Remove from basket"))).toMatchObject({ cartEdit: true });
+    expect(allow(await clickOn("Continue"))).toEqual({ kind: "allow" });
+  });
+
+  it("a message that only carries the request on keeps its name (\"Continue the task from where you left off\")", async () => {
+    const { namedFor } = await import("./policy.js");
+    const carried = "book lvp for today and apply coupon";
+    expect(namedFor("Continue the task from where you left off.", carried)).toEqual(["lvp"]);
+    expect(namedFor("ok continue", carried)).toEqual(["lvp"]);
+    expect(namedFor("try again", carried)).toEqual(["lvp"]);
+    expect(namedFor("no, the northgate one", carried)).toEqual(["northgate"]);
   });
 });

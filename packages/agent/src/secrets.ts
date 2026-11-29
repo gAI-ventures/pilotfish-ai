@@ -60,12 +60,21 @@ export class SecretBroker {
   private tick = 0;
   /** A secret's value as a field took it (a phone fitted to the field: country code left out, digits only) → its name. */
   private readonly typedForms = new Map<string, string>();
+  /** How often each name was given a new value: a login the person typed again is a new one to the sign-in guards. */
+  private readonly generations = new Map<string, number>();
+
+  /** The value's generation for `name`: 0 for the first, one more each time it is given another value. */
+  generation(name: string): number {
+    return this.generations.get(name) ?? 0;
+  }
 
   constructor(secrets: Record<string, string | SecretSpec> = {}) {
     for (const [name, spec] of Object.entries(secrets)) this.put(name, typeof spec === "string" ? { value: spec } : spec);
   }
 
   private put(name: string, spec: SecretSpec): void {
+    const prev = this.secrets.get(name);
+    if (prev && (prev.value !== spec.value || prev.totp !== spec.totp)) this.generations.set(name, (this.generations.get(name) ?? 0) + 1);
     this.secrets.set(name, spec);
     this.recent.set(name, ++this.tick);
     for (const g of spec.allowedHosts?.length ? spec.allowedHosts : ["*"]) this.shownOn.add(g);

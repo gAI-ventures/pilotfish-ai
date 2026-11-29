@@ -92,6 +92,24 @@ export interface FailureTurn {
   loaded: boolean;
   /** The turn pressed a retry control ("Try again", "Reload"). */
   retried: boolean;
+  /**
+   * How the network answered the document the turn ended on, when the turn loaded it: its HTTP status, or the browser's
+   * error for a load that failed (net::ERR_...). A 5xx or a failed load counts as the site failing whatever its page says
+   * (`statusLine`): a server error page often has no words the message list knows ("502 Bad Gateway" from a CDN, a blank
+   * 503).
+   */
+  status?: number;
+  loadError?: string;
+}
+
+/**
+ * The failure a document's own answer shows, for the count: "the server answered 503" for a 5xx, "the page failed to
+ * load (net::ERR_…)" for a network failure; null for any other answer.
+ */
+export function statusLine(status?: number, loadError?: string): string | null {
+  if (loadError && !/ERR_ABORTED\b/.test(loadError)) return `the page failed to load (${loadError.toLowerCase()})`;
+  if (status !== undefined && status >= 500 && status <= 599) return `the server answered ${status}`;
+  return null;
 }
 
 /** How many times a message is seen before the nudge. */
@@ -127,7 +145,10 @@ export class RepeatFailures {
   turn(t: FailureTurn): Array<{ site: string; text: string; times: number }> {
     if (!t.site) return [];
     const hits: Array<{ site: string; text: string; times: number }> = [];
-    for (const line of t.after) {
+    // A document the turn loaded that the server failed (5xx) or that did not load counts like a failure message on it.
+    const answered = t.loaded ? statusLine(t.status, t.loadError) : null;
+    const after = answered && !t.after.includes(answered) ? [...t.after, answered] : t.after;
+    for (const line of after) {
       if (t.before.includes(line) && !t.loaded && !t.retried) continue;
       const key = `${t.site}\n${line}`;
       const n = (this.counts.get(key) ?? 0) + 1;

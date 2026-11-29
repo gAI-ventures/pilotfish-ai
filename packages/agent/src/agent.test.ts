@@ -267,7 +267,8 @@ describe("DefaultPolicy", () => {
     const at = (preApproved: PreApproval | undefined, target: string, extra: { pageTotal?: () => Promise<ReturnType<typeof parseMoney>>; url?: string } = {}) =>
       new DefaultPolicy({ preApproved }).check({ tool: "click", input: { ref: "e1" }, url: extra.url ?? "https://shop.test/checkout", task: "", target, ...(extra.pageTotal ? { pageTotal: extra.pageTotal } : {}) });
     expect(await at(undefined, "[e1]<button>Place order</button>")).toMatchObject({ kind: "confirm", write: "pay" });
-    expect(await at({ kinds: ["pay"] }, "[e1]<button>Place order</button>")).toEqual({ kind: "allow", note: "pre-approved pay" });
+    // The allow says which final step it lets through, so the page is checked against the person's words first (precommit.ts).
+    expect(await at({ kinds: ["pay"] }, "[e1]<button>Place order</button>")).toEqual({ kind: "allow", note: "pre-approved pay", write: "pay" });
     expect(await at({ kinds: ["pay"] }, "[e1]<button>Delete account</button>")).toMatchObject({ kind: "confirm", write: "delete" });
     expect(await at({ kinds: ["send"], hosts: ["mail.test"] }, "[e1]<button>Send</button>")).toMatchObject({ kind: "confirm", reason: expect.stringMatching(/does not cover shop\.test/) });
     // The amount on the button decides; then the page's total; unreadable or over the limit asks.

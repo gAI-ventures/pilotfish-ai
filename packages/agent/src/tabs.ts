@@ -8,6 +8,9 @@
 
 import type { DialogHandler, Page } from "@pilotfish/browser";
 
+/** A tab one of ours opened that the agent has not followed this long: the agent's own tab comes back to the front. */
+export const FRONT_MS = 3_000;
+
 interface Tab {
   id: string;
   page: Page;
@@ -21,6 +24,8 @@ export class TabManager {
   private notes: string[] = [];
   private readonly offs: Array<() => void> = [];
   private readonly onAddHooks: Array<(page: Page) => void> = [];
+  private readonly changeHooks = new Set<(page: Page) => void>();
+  private readonly fronts = new Set<ReturnType<typeof setTimeout>>();
   /** Answers JS dialogs on every tab (set by the agent that currently drives the session). */
   dialogPolicy: DialogHandler | null = null;
   /** Until when a new tab without an opener link (rel=noopener) counts as opened by our action. */
@@ -42,7 +47,19 @@ export class TabManager {
     this.offs.push(
       page.browser.on("page", (p) => {
         this.opened(p.targetId);
-        if (this.adopts(p)) this.add(p);
+        if (!this.adopts(p)) return;
+        this.add(p);
+        // A tab a page of ours opened (a popup, a link to a new tab) comes to the front in a headed browser, and the
+        // agent's own tab behind it is no longer painted: its paint-bound steps stall and the live view, which shows
+        // the agent's tab, stands still. Not followed within FRONT_MS (the agent follows a tab its own action opened
+        // as the action settles), the agent's tab comes back to the front; the agent still sees the new one.
+        if (!p.openerId) return;
+        const t = setTimeout(() => {
+          this.fronts.delete(t);
+          if (this.cur !== p && !this.cur.closed && !p.closed) void this.cur.bringToFront().catch(() => undefined);
+        }, FRONT_MS);
+        t.unref?.();
+        this.fronts.add(t);
       }),
     );
     this.offs.push(
@@ -128,8 +145,25 @@ export class TabManager {
   async switchTo(page: Page): Promise<void> {
     if (page === this.cur) return;
     this.cur = page;
+    this.changed();
     // Headed sessions: show the tab the agent works in (also what a live-view watcher sees).
     await page.bringToFront().catch(() => undefined);
+  }
+
+  /** Called with the new current tab whenever it changes (a switch, or the current tab closing). Returns an unsubscribe. */
+  onChange(fn: (page: Page) => void): () => void {
+    this.changeHooks.add(fn);
+    return () => void this.changeHooks.delete(fn);
+  }
+
+  private changed(): void {
+    for (const h of [...this.changeHooks]) {
+      try {
+        h(this.cur);
+      } catch {
+        /* one hook's failure is not the others' */
+      }
+    }
   }
 
   /** Notes about tabs that closed on their own since the last call (for evidence). */
@@ -149,6 +183,9 @@ export class TabManager {
 
   dispose(): void {
     for (const off of this.offs.splice(0)) off();
+    for (const t of this.fronts) clearTimeout(t);
+    this.fronts.clear();
+    this.changeHooks.clear();
   }
 
   private add(page: Page): void {
@@ -166,6 +203,7 @@ export class TabManager {
     const opener = this.tabs.find((t) => t.page.targetId === page.openerId) ?? this.tabs[this.tabs.length - 1]!;
     this.cur = opener.page;
     this.notes.push(`Tab ${gone!.id} closed; back in ${opener.id} (${opener.page.url}).`);
+    this.changed();
     void opener.page.bringToFront().catch(() => undefined);
   }
 }

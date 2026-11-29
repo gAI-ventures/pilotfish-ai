@@ -265,7 +265,7 @@ ${req.url.includes("modal") ? "<script>document.getElementById('dlg').showModal(
     const after2 = await captureSnapshot(page);
     const ev2 = diffSnapshots(before2, after2);
     expect(ev2.changed).toBe(false);
-    expect(formatEvidence(ev2)).toMatch(/no observable change/);
+    expect(formatEvidence(ev2)).toMatch(/^EVIDENCE: no change$/m);
   });
 
   it("keeps refs stable for surviving elements and gives new elements fresh numbers", async () => {

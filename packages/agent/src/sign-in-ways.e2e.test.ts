@@ -164,7 +164,7 @@ describe.skipIf(!E2E)("sign-in ways read from the live page", () => {
     expect(r.providers).toEqual(["Google"]);
   }, 60_000);
 
-  it("a login dialog still drawing, a phone given, asked again, then the code: one sign-in question, then the code's", async () => {
+  it("a login dialog still drawing, a phone given: the harness types it and asks only for the code; asked again, the login is not asked again", async () => {
     posts.length = 0;
     const p = await browser.newPage();
     await p.navigate(origin + "/zlogin");
@@ -175,9 +175,6 @@ describe.skipIf(!E2E)("sign-in ways read from the live page", () => {
       all += `\n${seen}`;
       if (turn > 0) results.push(seen);
       if (turn === 0 || turn === 1) return [{ name: "ask_user", input: { kind: "login", question: "FoodSite needs you signed in to order." } }];
-      if (turn === 2) return [{ name: "type", input: { ref: lastRef(all, /Phone number|type="tel"/), text: "{{127.0.0.1.entered_phone}}", submit: true } }];
-      if (turn === 3) return [{ name: "ask_user", input: { kind: "login", question: "Please sign in to continue." } }];
-      if (turn === 4 && /\{\{user_code\}\}/.test(seen)) return [{ name: "type", input: { ref: lastRef(all, /name="otp"|OTP/), text: "{{user_code}}", submit: true } }];
       return [{ name: "done", input: { success: /Welcome back, Ada/.test(all), result: "signed in" } }];
     });
     const codes: Array<{ question: string; secret?: boolean }> = [];
@@ -197,13 +194,15 @@ describe.skipIf(!E2E)("sign-in ways read from the live page", () => {
     }).run("order my usual from FoodSite");
     // The first question waited for the dialog and read the phone way in its frame (and Google beside it).
     expect(asked[0]).toMatchObject({ category: "login", signIn: { ways: ["phone_code"], providers: ["Google"] } });
-    // Asked again with the phone given: not the person; the model got its placeholder back.
+    // The phone the person gave was typed and sent by the harness (29 Nov): the model never typed it, and the code's
+    // question came next (kept from the model), never a second sign-in.
+    expect(results[0]).toMatch(/The harness typed \{\{127\.0\.0\.1\.entered_phone\}\} into the phone number field, then pressed "Send One Time Password"/);
+    const second = asked.length === 2 ? asked[1]!.needs : codes[0]?.secret ? "code" : "none";
+    expect(asked.length + codes.length).toBe(2);
+    expect(second).toBe("code");
+    // Asked again once signed in: not the person; the model got the login it was given back.
     expect(results[1]).toMatch(/Not asked again/);
     expect(results[1]).toContain("{{127.0.0.1.entered_phone}}");
-    // Asked for a login once the code was sent: the code's question (kept from the model), not a third sign-in.
-    const third = asked.length === 2 ? asked[1]!.needs : codes[0]?.secret ? "code" : "none";
-    expect(asked.length + codes.length).toBe(2);
-    expect(third).toBe("code");
     expect(posts.map((x) => x.path)).toEqual(["/accounts/login", "/accounts/otp"]);
     expect(posts[1]!.body["otp"]).toBe("482913");
     expect(r.success).toBe(true);

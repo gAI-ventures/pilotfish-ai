@@ -54,6 +54,12 @@ export interface InterventionRequest {
    * pause the run with the sign-in to fill in, rather than ask again.
    */
   afterSkip?: boolean;
+  /**
+   * A step the person takes in the browser themselves (`ask_user` kind "control"): what to do there. The host shows the
+   * instructions with its time limit, Done and "Can't do it" (a `cancel` with their reason); the agent checks the page
+   * after Done. Unanswered, the host pauses the run.
+   */
+  control?: { instructions: string };
 }
 
 /** Details for an account pilotfish creates with the person's approval (the host generates the password and saves the login). */

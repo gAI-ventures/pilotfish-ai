@@ -212,3 +212,20 @@ describe("output guard (18 Nov: 9504402 and its corrections)", () => {
     expect(() => viewA.substitute("{{pw}}", "evil.example")).toThrow(/not allowed/);
   });
 });
+
+describe("a login given again is a new value to the sign-in guards (29 Nov)", () => {
+  it("each new value of a name is a new generation; the same value again is not", () => {
+    const b = new SecretBroker();
+    b.addLogin("portal.example", "ada", "old-pass");
+    expect(b.generation("portal.example.entered_password")).toBe(0);
+    b.addLogin("portal.example", "ada", "old-pass");
+    expect(b.generation("portal.example.entered_password")).toBe(0);
+    b.addLogin("portal.example", "ada", "new-pass");
+    expect(b.generation("portal.example.entered_password")).toBe(1);
+    expect(b.generation("portal.example.entered_username")).toBe(0);
+    const phone = b.addIdentifier("shop.example", "+91 98765 43210", "phone");
+    b.addIdentifier("shop.example", "+91 98765 00000", "phone");
+    expect(b.generation(phone)).toBe(1);
+    expect(b.generation("never.set")).toBe(0);
+  });
+});

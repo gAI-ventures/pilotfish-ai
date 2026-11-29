@@ -63,6 +63,12 @@ export interface SnapNode {
   /** Layout box in top-level page CSS pixels, if rendered. */
   rect?: Rect;
   paintOrder?: number;
+  /**
+   * A layer drawn over this element where a click on it lands (its centre): a dialog, or a fixed box over a large part of
+   * the screen, painted after it and not holding it (`markCovered`, from the capture's paint order). A click on it hits
+   * the layer, never this element.
+   */
+  coveredBy?: SnapNode;
   visible: boolean;
   /**
    * Inside a part of the page that is not drawn though its elements keep their boxes: an ancestor with
@@ -410,6 +416,7 @@ async function captureOnce(page: Page, opts: SnapshotOptions): Promise<Snapshot>
       nthCounter.set(k, n.nth + 1);
     }
   }
+  markCovered(nodes, metrics.viewport);
 
   // Assign refs to interactive + scrollable nodes, compute viewport band filter.
   const band = opts.viewportBand ?? 1;
@@ -1075,8 +1082,14 @@ function togglesIn(n: SnapNode, found: SnapNode[] = []): SnapNode[] {
  */
 function lendHiddenToggles(nodes: SnapNode[]): boolean {
   let changed = false;
+  // A hidden input's visible <label for=…> elsewhere in its document (a segmented control: `<input class="btn-check"
+  // id="rt"><label class="btn" for="rt">Round trip</label>`, the inputs side by side in one group, so no box holds one alone).
+  const labelsFor = new Map<string, SnapNode>();
+  for (const n of nodes) if (n.tag === "label" && n.attrs["for"] && n.visible && n.rect && !labelsFor.has(`${n.frameId}#${n.attrs["for"]}`)) labelsFor.set(`${n.frameId}#${n.attrs["for"]}`, n);
   for (const input of nodes) {
-    if (input.tag !== "input" || input.visible || input.disabled || !input.rect) continue;
+    // Hidden: not drawn (display none, visibility hidden, opacity 0), or drawn as a speck (an "sr-only" box of 1 px).
+    const speck = input.visible && !!input.rect && input.rect.width <= 2 && input.rect.height <= 2;
+    if (input.tag !== "input" || (input.visible && !speck) || input.disabled) continue;
     const type = (input.attrs["type"] ?? "").toLowerCase();
     if (type !== "checkbox" && type !== "radio") continue;
     let row: SnapNode | null = null;
@@ -1086,7 +1099,10 @@ function lendHiddenToggles(nodes: SnapNode[]): boolean {
       if (a.rect.height > 120 || a.rect.width < 12 || togglesIn(a).length > 1) break;
       row = a;
     }
+    const forLabel = input.attrs["id"] ? labelsFor.get(`${input.frameId}#${input.attrs["id"]}`) : undefined;
+    if (forLabel && forLabel.rect && forLabel.rect.height <= 120 && togglesIn(forLabel).length === 0) row = forLabel;
     if (!row || row.attrs["__pe"] || /^(button|a|select|textarea)$/.test(row.tag)) continue;
+    if (speck) input.interactive = false;
     row.interactive = true;
     row.inInteractive = false;
     if (!row.role || row.role === "generic" || row.role === "button" || row.role === "LabelText" || row.role === "none") row.role = type;
@@ -1104,6 +1120,84 @@ function lendHiddenToggles(nodes: SnapNode[]): boolean {
     changed = true;
   }
   return changed;
+}
+
+/**
+ * The layers drawn over a page that take its clicks, outermost only: a dialog (role dialog or alertdialog, aria-modal,
+ * <dialog>) of some size, or a box fixed to the screen over at least a third of it (a promo's backdrop, a sheet), that
+ * takes pointer events. A small fixed header or a toast is no layer: what it hides moves out from under it on a scroll.
+ */
+export function coverLayers(nodes: readonly SnapNode[], viewport: { width: number; height: number }): SnapNode[] {
+  const vpArea = viewport.width * viewport.height;
+  if (!(vpArea > 0)) return [];
+  const out: SnapNode[] = [];
+  for (const n of nodes) {
+    if (n.nodeType !== 1 || !n.visible || !n.rect || n.paintOrder === undefined || n.attrs["__pe"] || n.tag === "html" || n.tag === "body") continue;
+    const w = Math.max(0, Math.min(n.rect.x + n.rect.width, viewport.width) - Math.max(n.rect.x, 0));
+    const h = Math.max(0, Math.min(n.rect.y + n.rect.height, viewport.height) - Math.max(n.rect.y, 0));
+    const area = w * h;
+    const dialog = n.role === "dialog" || n.role === "alertdialog" || n.attrs["aria-modal"] === "true" || n.tag === "dialog";
+    if (dialog ? area < 4_000 : !(n.attrs["__fixed"] && area >= vpArea / 3)) continue;
+    if (out.some((c) => holds(c, n))) continue;
+    out.push(n);
+  }
+  return out;
+}
+
+/** Whether `inner` is `outer` or inside it (across shadow roots and same-process frames: the parent chain). */
+function holds(outer: SnapNode, inner: SnapNode): boolean {
+  for (let a: SnapNode | null = inner; a; a = a.parent) if (a === outer) return true;
+  return false;
+}
+
+/**
+ * Elements a layer is drawn over (`coverLayers`), from the capture's paint order: an interactive element outside the
+ * layer whose centre lies in the layer's box and that is painted before it. A click there lands on the layer, so the
+ * element is marked (`coveredBy`) and the model reads it as under the layer rather than as a target (the trace review,
+ * weakness 5: paint order was captured and never used, so elements behind a modal kept refs and failed as obscured).
+ * Paint order is compared within one document: an element in a frame is judged by its frame's element in the layer's.
+ */
+function markCovered(nodes: readonly SnapNode[], viewport: { width: number; height: number }): void {
+  const layers = coverLayers(nodes, viewport);
+  if (!layers.length) return;
+  for (const n of nodes) {
+    if (!(n.interactive || n.scrollable) || !n.visible || !n.rect) continue;
+    const cx = n.rect.x + n.rect.width / 2;
+    const cy = n.rect.y + n.rect.height / 2;
+    for (const c of layers) {
+      const r = c.rect!;
+      // A modal dialog (a <dialog> shown as modal, or one that has the page hidden behind it): its backdrop, often a
+      // pseudo-element no snapshot holds, covers the whole page, and the page tells so by hiding the rest from
+      // assistive tech while it is open.
+      const modal = n.axHidden === true && (c.tag === "dialog" || c.role === "dialog" || c.role === "alertdialog" || c.attrs["aria-modal"] === "true") && !c.axHidden;
+      if (modal && !holds(c, n)) {
+        n.coveredBy = c;
+        break;
+      }
+      if (cx < r.x || cx > r.x + r.width || cy < r.y || cy > r.y + r.height || holds(c, n)) continue;
+      let probe: SnapNode | null = n;
+      while (probe && probe.frameId !== c.frameId) probe = probe.parent;
+      if (!probe || probe.paintOrder === undefined || probe.paintOrder >= c.paintOrder!) continue;
+      n.coveredBy = c;
+      break;
+    }
+  }
+}
+
+/** A layer's name as a person reads it: its label, else its heading, else its first words. */
+export function coverName(n: SnapNode): string {
+  const label = (n.attrs["aria-label"] ?? n.name ?? "").trim();
+  if (label) return label.replace(/\s+/g, " ").slice(0, 80);
+  const find = (x: SnapNode): SnapNode | null => {
+    for (const c of x.children) {
+      if (c.nodeType === 1 && c.visible && (c.role === "heading" || /^h[1-4]$/.test(c.tag))) return c;
+      const d = c.nodeType === 1 ? find(c) : null;
+      if (d) return d;
+    }
+    return null;
+  };
+  const heading = find(n);
+  return (heading ? textOf(heading, 80) : textOf(n, 60)) || "a popup";
 }
 
 /**

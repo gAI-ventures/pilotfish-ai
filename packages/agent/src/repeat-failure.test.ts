@@ -1,5 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { failureLines, isRetryLabel, RepeatFailures, repeatFailureNudge } from "./repeat-failure.js";
+import { failureLines, isRetryLabel, RepeatFailures, repeatFailureNudge, statusLine } from "./repeat-failure.js";
+
+describe("a document's own answer counts as the site failing (row 8)", () => {
+  it("a 5xx or a failed load is a failure line; other answers are not", () => {
+    expect(statusLine(503)).toBe("the server answered 503");
+    expect(statusLine(undefined, "net::ERR_CONNECTION_RESET")).toBe("the page failed to load (net::err_connection_reset)");
+    expect(statusLine(200)).toBeNull();
+    expect(statusLine(404)).toBeNull();
+    expect(statusLine(undefined, "net::ERR_ABORTED")).toBeNull();
+  });
+
+  it("a server error page with no known words counts on every turn that loaded it, and nudges at the third", () => {
+    const r = new RepeatFailures();
+    const turn = { site: "shop.test", before: [], after: [], loaded: true, retried: false, status: 502 };
+    expect(r.turn(turn)).toEqual([]);
+    expect(r.turn(turn)).toEqual([]);
+    expect(r.turn(turn)).toEqual([{ site: "shop.test", text: "the server answered 502", times: 3 }]);
+    expect(r.failing()).toEqual([{ site: "shop.test", text: "the server answered 502", times: 3 }]);
+  });
+
+  it("only a turn that loaded the document counts its status (a page left as it was counts once)", () => {
+    const r = new RepeatFailures();
+    r.turn({ site: "shop.test", before: [], after: [], loaded: true, retried: false, status: 503 });
+    for (let i = 0; i < 4; i++) r.turn({ site: "shop.test", before: [], after: [], loaded: false, retried: false, status: 503 });
+    expect(r.failing(1)).toEqual([{ site: "shop.test", text: "the server answered 503", times: 1 }]);
+  });
+});
 
 describe("failureLines", () => {
   it("reads a site's own failure messages, in English and other languages", () => {

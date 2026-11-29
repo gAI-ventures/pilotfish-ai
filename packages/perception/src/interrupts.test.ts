@@ -258,6 +258,17 @@ describe("tier C: snapshot", () => {
     expect(r.input?.hint).toContain("•••1234");
   });
 
+  it("split boxes with autocomplete=one-time-code on the first alone are one row, never one field (29 Nov)", () => {
+    const boxes = Array.from({ length: 6 }, (_, i) => E("input", { type: "text", maxlength: "1", inputmode: "numeric", autocomplete: i === 0 ? "one-time-code" : "off", "aria-label": `Digit ${i + 1}` }, [], { ref: `e${i + 1}`, rect: { x: 400 + i * 50, y: 300, width: 34, height: 40 } }));
+    const snap = S("https://rewards.example/send", [E("h1", {}, ["Enter the code"]), E("p", {}, ["We sent a 6-digit code to +1 ••••••0122."]), E("form", {}, [E("div", { class: "boxes" }, boxes), E("button", {}, ["Verify"])])]);
+    const r = classify({ snapshot: snap });
+    expect(r).toMatchObject({ category: "otp", needs: "code" });
+    expect(r.input).toMatchObject({ kind: "code", length: 6, lengthFrom: "boxes", fieldRefs: ["e1", "e2", "e3", "e4", "e5", "e6"] });
+    // A single code field with the hint is still that field.
+    const one = S("https://rewards.example/send", [E("h1", {}, ["Enter the code"]), E("input", { type: "text", autocomplete: "one-time-code", maxlength: "6" }, [], { ref: "e1" }), E("button", {}, ["Verify"])]);
+    expect(classify({ snapshot: one }).input).toMatchObject({ kind: "code", fieldRefs: ["e1"] });
+  });
+
   it("split boxes with no maxlength: a code prompt when narrow, one width, and the text asks for a code (24 Nov)", () => {
     const boxes = (w: (i: number) => number) => Array.from({ length: 6 }, (_, i) => E("input", { type: "text" }, [], { ref: `e${i + 1}`, rect: { x: 400 + i * 50, y: 300, width: w(i), height: 40 } }));
     const page = (b: InterruptNode[], words = "Please enter the verification code we've sent you on +91-98•••••210") =>

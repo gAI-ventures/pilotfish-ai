@@ -53,6 +53,13 @@ export interface TaskRequest {
    * Sign-ins, codes and final steps (pay, send, delete) are the person's in every mode unless the task's words approve them.
    */
   askMode?: "auto" | "manual" | "accept_all";
+  /**
+   * How hard the task thinks and checks: `low` (cheapest and quickest: one cheap check at the end), `medium`, `high`
+   * (the default: a cheap check first and a stronger one when in doubt, the plan revised when an answer is rejected or the
+   * run stalls, a stronger model for a few steps on a stall) or `extra` (a stronger model does the task, every milestone is
+   * checked, a second judge settles disagreements). With a picked `model`, that model does every step. Kept by follow-ups.
+   */
+  reasoning?: Reasoning;
   /** Your own egress proxy (`http://user:pass@host:port`, https, socks4/5). */
   proxy?: string;
   /** Where `job.needs_input` and `job.finished` go, signed (verifyWebhook). */
@@ -225,6 +232,9 @@ export interface SessionFile {
   [key: string]: unknown;
 }
 
+/** How hard a task thinks and checks (`reasoning`). */
+export type Reasoning = "low" | "medium" | "high" | "extra";
+
 /** A follow-up: the next instruction in the same session (same browser while it is kept, same sign-ins). */
 export interface FollowUpRequest {
   text: string;
@@ -235,6 +245,10 @@ export interface FollowUpRequest {
   files?: UploadFile[];
   /** A login to sign in with (`{site, username, password}` or a code login), sealed on the server and typed as placeholders. */
   login?: Record<string, unknown>;
+  /** This turn's ask mode; omitted keeps the session's. */
+  askMode?: "auto" | "manual" | "accept_all";
+  /** This turn's reasoning; omitted keeps the session's. */
+  reasoning?: Reasoning;
 }
 
 export interface Page<T> {
@@ -353,6 +367,7 @@ export interface SavedTaskOptions {
   solve?: boolean;
   outputSchema?: Record<string, unknown>;
   askMode?: "auto" | "manual" | "accept_all";
+  reasoning?: Reasoning;
 }
 
 export interface SavedTask {

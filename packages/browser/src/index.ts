@@ -9,11 +9,11 @@ export type { InputDriver, InputDriverFactory, InputPause, PathPoint, TypingPace
 export { Browser } from "./browser.js";
 export { proxyHasCredentials } from "./browser.js";
 export type { BrowserContextOptions, BrowserEvents, ContextProxy, DownloadEvent, InputProfile, RouteOracle } from "./browser.js";
-export { Page, FrameSession, ActionError, sleep, addWorkerInitializer } from "./page.js";
+export { Page, FrameSession, ActionError, sleep, addWorkerInitializer, NAV_COMMIT_MS } from "./page.js";
 export type { WaitUntil, SettleOptions, SettleResult, WriteSummary, DialogInfo, DialogHandler, Point, Rect, PageEvents } from "./page.js";
-export type { InputPhase, NavigateResult, WorkerInitializer } from "./page.js";
-export { NetworkTracker, waitForNetworkIdle, isNoiseRequest, isAdFrameUrl, siteOf } from "./network.js";
-export type { NetworkStats, WriteRequest } from "./network.js";
+export type { InputPhase, NavigateResult, WorkerInitializer, DocumentLoad } from "./page.js";
+export { NetworkTracker, waitForNetworkIdle, isNoiseRequest, isAdFrameUrl, isMainDocument, siteOf, publicSiteOf, PROXY_ERROR_HEADER } from "./network.js";
+export type { NetworkStats, WriteRequest, RequestInfo, RequestFilter } from "./network.js";
 export { parseShortcut, describeKey } from "./keys.js";
 export { CHROME_SERVICE_HOSTS, isNonPublicAddress } from "./network.js";
 export { RequestInterceptor, mergeHeaders } from "./intercept.js";

@@ -19,7 +19,7 @@ import { EventEmitter } from "node:events";
 import type { CDPSession, Protocol } from "@pilotfish/cdp";
 import { CDPError } from "@pilotfish/cdp";
 import type { Browser } from "./browser.js";
-import { NetworkTracker, waitForNetworkIdle, isNoiseRequest, siteOf } from "./network.js";
+import { NetworkTracker, waitForNetworkIdle, isNoiseRequest, isMainDocument, siteOf, PROXY_ERROR_HEADER, type RequestInfo } from "./network.js";
 import type { WriteRequest } from "./network.js";
 import { describeKey, parseShortcut, type KeyDescriptor } from "./keys.js";
 import { READ_ONLY_GUARD } from "./write-guard.js";
@@ -79,7 +79,51 @@ export interface SettleResult {
   writes?: WriteSummary[];
   /** Time spent on the reply to WebSocket frames the action sent (fast mode only; absent when it touched none). */
   socketMs?: number;
+  /**
+   * A page load the action started that had neither committed nor stopped when the settle gave up waiting for it
+   * (fast mode only, `NAV_COMMIT_MS`): the page is still on its way, which is not "no change".
+   */
+  navigation?: { url: string; pendingMs: number };
 }
+
+/**
+ * A main-frame document load as the network saw it (Page.documentLoad, by loaderId): what was asked for and how it was
+ * answered. A failed load commits Chrome's error page under the same loaderId, so the document the tab shows is looked
+ * up by its Page.documentId.
+ */
+export interface DocumentLoad {
+  /** The load's loaderId: Page.documentId once it commits. */
+  loaderId: string;
+  /** The URL asked for, after redirects. */
+  url: string;
+  /** GET for a link, a reload or an address; POST for a form sent (never repeated by the harness). */
+  method: string;
+  startedAt: number;
+  /** The final response's HTTP status. None: no response (a failed load), or none needed (a back/forward cache restore). */
+  status?: number;
+  /** The load failed in the network: Chrome's error text (net::ERR_...). */
+  errorText?: string;
+  /** The load was cancelled (replaced by another, a download, a stop): no failure of the site's. */
+  canceled?: boolean;
+  /** The proxy forwarder's own error code on the response (PROXY_ERROR_HEADER): the exit failed, not the site. */
+  proxyError?: string;
+}
+
+/**
+ * How long the fast settle waits for a page load the action started to commit (its server's first answer). A link to a
+ * slow page or to another site used to end the settle before the load committed, and read as "no change" (29 Nov
+ * review). Past it, the settle reports the load as still on its way (`SettleResult.navigation`).
+ */
+export const NAV_COMMIT_MS = 10_000;
+
+/**
+ * How long goBack/goForward wait for the entry to be reached (a commit, or an app's same-document change) before they
+ * return; the settle that follows an action waits for a load still under way.
+ */
+export const HISTORY_STEP_MS = 5_000;
+
+/** Main-frame document loads kept (a look is seconds old at most). */
+const DOC_LOADS_KEPT = 16;
 
 export interface DialogInfo {
   type: Protocol.Page.DialogType;
@@ -518,6 +562,12 @@ export class Page {
    * that gap reaches the new document.
    */
   navigationPending = false;
+  /** When the main frame last started loading another document (Page.frameStartedNavigating), ms epoch, and its URL. */
+  navigationStartedAt = 0;
+  pendingNavigationUrl = "";
+  /** Main-frame document loads by loaderId (bounded, oldest first), and the latest one started. */
+  private readonly docLoads = new Map<string, DocumentLoad>();
+  private lastLoaderId: string | null = null;
   /** A beforeunload prompt was dismissed: the history load it held, if any, will not commit. */
   private historyCancelled: () => void = () => {};
   private openDialog: Protocol.Page.JavascriptDialogOpeningEvent | null = null;
@@ -608,6 +658,24 @@ export class Page {
     return this.crashedReason;
   }
 
+  /**
+   * How the network answered a main-frame document (default: the one the tab shows now, Page.documentId): its status,
+   * a failed load's net::ERR_ text, the proxy forwarder's own error code. Null when the load was not seen here.
+   */
+  documentLoad(loaderId: string | null = this.documentId): DocumentLoad | null {
+    return loaderId ? (this.docLoads.get(loaderId) ?? null) : null;
+  }
+
+  /** The main-frame document load started most recently, committed or not (a failed one that never committed included). */
+  get lastDocumentLoad(): DocumentLoad | null {
+    return this.documentLoad(this.lastLoaderId);
+  }
+
+  /** A JavaScript dialog the page opened that has not been answered yet (its handler is still deciding). */
+  get pendingDialog(): { type: string; message: string } | null {
+    return this.openDialog ? { type: this.openDialog.type, message: this.openDialog.message } : null;
+  }
+
   on<E extends keyof PageEvents>(event: E, listener: PageEvents[E]): () => void {
     this.emitter.on(event, listener);
     return () => this.emitter.off(event, listener);
@@ -651,6 +719,40 @@ export class Page {
       loads++;
       history = e.navigationType === "historyDifferentDocument";
       this.navigationPending = true;
+      this.navigationStartedAt = Date.now();
+      this.pendingNavigationUrl = e.url;
+    });
+    // The main frame's document loads, by loaderId: how each was answered (status, the proxy's own error code) or how it
+    // failed (net::ERR_...). A failed load commits Chrome's error page under its own loaderId (seen locally: the
+    // request, loadingFailed, then frameNavigated to chrome-error://chromewebdata/ with that loaderId).
+    const docRequests = new Map<string, string>();
+    this.session.on("Network.requestWillBeSent", (e) => {
+      if (e.type !== "Document" || e.frameId !== this.main.frameId || !e.loaderId) return;
+      const before = this.docLoads.get(e.loaderId);
+      this.docLoads.delete(e.loaderId);
+      // A redirect hop keeps the load (and when it began); the URL is the latest asked for.
+      this.docLoads.set(e.loaderId, { loaderId: e.loaderId, url: e.request.url, method: e.request.method.toUpperCase(), startedAt: before?.startedAt ?? Date.now() });
+      if (this.docLoads.size > DOC_LOADS_KEPT) this.docLoads.delete(this.docLoads.keys().next().value!);
+      docRequests.set(e.requestId, e.loaderId);
+      if (docRequests.size > DOC_LOADS_KEPT * 2) docRequests.delete(docRequests.keys().next().value!);
+      this.lastLoaderId = e.loaderId;
+    });
+    this.session.on("Network.responseReceived", (e) => {
+      if (e.type !== "Document" || e.frameId !== this.main.frameId) return;
+      const load = this.docLoads.get(e.loaderId);
+      if (!load) return;
+      load.status = e.response.status;
+      // Only a plain-http answer can be the forwarder's own (it strips the header from what it relays); an https page is
+      // the site's end to end, so a site cannot pass its own errors off as the exit's. Kept to a short code.
+      const marker = /^http:/i.test(e.response.url) ? Object.entries(e.response.headers ?? {}).find(([k]) => k.toLowerCase() === PROXY_ERROR_HEADER)?.[1] : undefined;
+      if (marker) load.proxyError = String(marker).toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 40) || "unknown";
+    });
+    this.session.on("Network.loadingFailed", (e) => {
+      const id = docRequests.get(e.requestId);
+      const load = id ? this.docLoads.get(id) : undefined;
+      if (!load || load.errorText) return;
+      load.errorText = e.errorText;
+      if (e.canceled) load.canceled = true;
     });
     // A navigation that never commits stops loading instead (seen for a 204, a download, and one replaced by the next).
     // A restore from the back/forward cache stops before its commit (180 of 180 measured, up to 325 ms before,
@@ -1023,7 +1125,8 @@ export class Page {
       for (const f of this.frames()) {
         for (const w of f.network.writesSince(t0 - 60_000, host)) {
           last = Math.max(last, w.startedAt);
-          if (!w.endedAt && !w.failed) pending++;
+          // Answered (its status came) is through to the site, read by the page or not.
+          if (w.status === undefined && !w.endedAt && !w.failed) pending++;
         }
       }
       return { pending, last };
@@ -1140,7 +1243,9 @@ export class Page {
       this.session.on("Page.frameNavigated", (e) => e.frame.id === this.main.frameId && settle()),
       this.session.on("Page.navigatedWithinDocument", (e) => e.frameId === this.main.frameId && settle()),
     ];
-    const timer = setTimeout(settle, 15_000);
+    // A slower entry is not waited for here: the action's settle waits for a load it started (Page.navigationStartedAt)
+    // and says when one is still on its way. 15 s here held every back whose commit never came through (28 Nov).
+    const timer = setTimeout(settle, HISTORY_STEP_MS);
     try {
       await this.session.send("Page.navigateToHistoryEntry", { entryId: entry.id });
       await reached;
@@ -1216,9 +1321,14 @@ export class Page {
   private async settleFast(opts: SettleOptions, start: number): Promise<SettleResult> {
     const since = opts.since ?? start;
     const host = () => safeHost(this.url);
-    const noise = (url: string) => isNoiseRequest(url, host());
+    // The main frame's own document is the action's page load whatever its site: a link to another site is never noise.
+    const mainFrame = this.main.frameId;
+    const noise = (url: string, r?: RequestInfo) => !isMainDocument(r, mainFrame) && isNoiseRequest(url, host());
     const frames = () => this.frames().map((f) => f.network);
-    const busy = () => frames().reduce((n, t) => n + t.requestsSince(since, noise), 0) > 0 || this.lastNavigationAt >= since;
+    // A load the action started is busy from its start (Page.frameStartedNavigating), before its server answers: one
+    // that took longer than the onset window to commit used to end the settle at once and read as "no change".
+    const loading = () => this.navigationPending && this.navigationStartedAt >= since;
+    const busy = () => frames().reduce((n, t) => n + t.requestsSince(since, noise), 0) > 0 || this.lastNavigationAt >= since || loading();
     let mutationsQuiet = true;
     let networkIdle = true;
     if (!busy()) {
@@ -1238,12 +1348,22 @@ export class Page {
         if (!busy()) return { mutationsQuiet, networkIdle, elapsedMs: Date.now() - start, writes: [] };
       }
     }
-    // Something happened: wait for the write(s) this action caused to get their server response.
+    // Something happened: wait for the write(s) this action caused to get their server response. The answer is its status
+    // (response headers): a page that never reads the body leaves the request unfinished for good (29 Nov realtasks: an
+    // optimistic "Add" cost every click 6 s here).
     let writes = this.writesSince(since);
     const writeDeadline = Date.now() + (opts.contentReady ? 0 : 6_000);
-    while (writes.some((w) => !w.endedAt && !w.failed) && Date.now() < writeDeadline) {
+    while (writes.some((w) => w.status === undefined && !w.endedAt && !w.failed) && Date.now() < writeDeadline) {
       await sleep(40);
       writes = this.writesSince(since);
+    }
+    // A load under way: its commit first (or its stop: a download, a 204, one replaced), up to NAV_COMMIT_MS. One still
+    // on its way after that is reported as such, never as a page that did not react.
+    let navigation: SettleResult["navigation"];
+    if (loading() && !opts.contentReady) {
+      const capAt = Date.now() + NAV_COMMIT_MS;
+      while (loading() && Date.now() < capAt && !this.closedReason && !this.crashedReason) await sleep(25);
+      if (loading()) navigation = { url: this.pendingNavigationUrl, pendingMs: Date.now() - this.navigationStartedAt };
     }
     // A navigation: wait for the new document to have content (not just DOMContentLoaded).
     if (this.lastNavigationAt >= since && !opts.contentReady) await this.waitForContent(4_000);
@@ -1264,7 +1384,7 @@ export class Page {
       ms: w.endedAt ? w.endedAt - since : undefined,
       ok: !w.failed && w.status !== undefined && w.status >= 200 && w.status < 400,
     }));
-    return { mutationsQuiet, networkIdle, elapsedMs: Date.now() - start, writes: summary };
+    return { mutationsQuiet, networkIdle, elapsedMs: Date.now() - start, writes: summary, ...(navigation ? { navigation } : {}) };
   }
 
   /**
@@ -1695,7 +1815,7 @@ export class Page {
    * masked inputs). With an input driver, text it paces (TypingPace) is typed key by key at its pace; a secret
    * (`secret`, or any password field) is always inserted in one go.
    */
-  async type(frame: FrameSession, backendNodeId: number, text: string, { clear = true, perKey = false, submit = false, secret = false }: { clear?: boolean; perKey?: boolean; submit?: boolean; secret?: boolean } = {}): Promise<void> {
+  async type(frame: FrameSession, backendNodeId: number, text: string, { clear = true, perKey = false, submit = false, secret = false, keyLast = true }: { clear?: boolean; perKey?: boolean; submit?: boolean; secret?: boolean; keyLast?: boolean } = {}): Promise<void> {
     // Date/time/color/range inputs ignore inserted text (their editors are
     // segmented widgets). Set the value through the native setter, which is
     // what frameworks observe, and fire input+change. Throws if the browser
@@ -1770,11 +1890,30 @@ export class Page {
     } else if (perKey) {
       for (const ch of text) await this.typeChar(ch);
     } else if (text.length) {
-      await this.session.send("Input.insertText", { text });
-      // insertText fires `input` but no key events. Widgets that sync on keyup (jQuery date pickers
-      // on Selenium's form) keep their own empty state and wipe the field on blur. A bare Shift
-      // press delivers keydown/keyup without moving the caret or picking a dropdown option.
-      await this.press("Shift");
+      // All but the last character inserted at once, the last typed as a real key: insertText fires `input` but no key
+      // events, and widgets that react to keys (an autocomplete that searches on keyup, a masked field, a jQuery date
+      // picker that syncs on keyup and wipes the field on blur) saw nothing typed. The last key is what a person's
+      // typing ends with. A character no key types (an emoji) is inserted, and a bare Shift press then delivers
+      // keydown/keyup without moving the caret or picking a dropdown option.
+      // A secret (a password field, or what the caller says is one: `keyLast` false) is inserted whole, never keyed: no
+      // key event carries any of it. So is a text the input driver chose not to type key by key (a long paste).
+      const chars = [...text];
+      const last = secret || !keyLast || valueKind === "password" || driver ? "" : chars.pop()!;
+      if (chars.length) await this.session.send("Input.insertText", { text: chars.join("") });
+      let keyed = false;
+      try {
+        if (last && last !== "\t" && last.length === 1 && last !== "\n" && last !== "\r") {
+          describeKey(last);
+          keyed = true;
+        }
+      } catch {
+        keyed = false;
+      }
+      if (keyed) await this.typeChar(last);
+      else {
+        if (last) await this.session.send("Input.insertText", { text: last });
+        await this.press("Shift");
+      }
     }
     if (submit) await this.press("Enter");
     this.spent("keys", t);
@@ -1891,8 +2030,20 @@ export class Page {
         if (!(el instanceof HTMLSelectElement)) return { error: 'Element is a <' + el.localName + '>, not a <select>' };
         const wanted = new Set(values);
         const picked = [];
+        // Exactly as given; else without case and spacing; else the one option whose label starts with it ("Blue" for
+        // "Blue (+$2)"): never a guess between several.
+        const flat = (s) => String(s).replace(/\\s+/g, ' ').trim().toLowerCase();
+        const loose = new Set(values.map(flat));
+        let hit = (o) => wanted.has(o.value) || wanted.has(o.label) || wanted.has(o.textContent.trim());
+        if (![...el.options].some(hit)) {
+          if ([...el.options].some((o) => loose.has(flat(o.label)) || loose.has(flat(o.value)))) hit = (o) => loose.has(flat(o.label)) || loose.has(flat(o.value));
+          else if (!el.multiple && values.length === 1) {
+            const pre = [...el.options].filter((o) => flat(values[0]) && flat(o.label).startsWith(flat(values[0])));
+            if (pre.length === 1) hit = (o) => o === pre[0];
+          }
+        }
         for (const o of el.options) {
-          const match = wanted.has(o.value) || wanted.has(o.label) || wanted.has(o.textContent.trim());
+          const match = hit(o);
           o.selected = match;
           if (match) picked.push(o.value);
           if (match && !el.multiple) break;

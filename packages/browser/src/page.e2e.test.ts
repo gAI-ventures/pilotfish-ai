@@ -124,7 +124,9 @@ interface Events {
       await reset(p);
       await p.type(p.main, await nodeId(p, "#txt"), "hello world", { clear: false });
       ev = await events(p);
-      expect(ev.keys).toBe(0); // inserted, not keyed
+      // Inserted, not keyed one by one: only the last character is a real key, so a widget that reacts to keys sees it.
+      expect(ev.keys).toBe(1);
+      expect(ev.keyLog[0]?.key).toBe("d");
       expect(await p.main.evaluate<string>("document.getElementById('txt').value", { mainWorld: true })).toBe("hello world");
       await reset(p);
       await p.scroll(500);
@@ -149,7 +151,7 @@ interface Events {
       await reset(p);
       await p.type(p.main, await nodeId(p, "#txt"), "hello", { clear: false });
       ev = await events(p);
-      expect(ev.keys).toBe(0);
+      expect(ev.keys).toBe(1);
       await reset(p);
       await p.scroll(500);
       for (let i = 0; i < 40 && !(await events(p)).wheels.length; i++) await new Promise((r) => setTimeout(r, 25));

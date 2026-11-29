@@ -59,8 +59,40 @@ export interface ActionEvidence {
    */
   addedTabs?: string[];
   addedTabCount?: number;
+  /** The action loaded a new main-frame document (a link, a redirect, a form sent, a reload), at the same address or not. */
+  newDocument?: boolean;
+  /** That document's HTTP status (the final response after redirects), when the network gave one. */
+  status?: number;
+  /** That document failed to load in the network (net::ERR_...): the tab shows the browser's error page; `loadUrl` is what was asked for. */
+  loadError?: string;
+  loadUrl?: string;
+  /** A page load the action started that had not arrived when the evidence was taken (the settle's `navigation`). */
+  pending?: { url: string; ms: number };
+  /** A tab the action opened, now the current one. */
+  newTab?: { id: string; url: string };
+  /** The tab the action ran in closed itself, and where the run is now (the tab manager's own words). */
+  tabClosed?: string;
+  /** What the action downloaded or started downloading (the summary line's words). */
+  download?: string;
+  /** The field the action typed into or chose in, and the value it shows now, read back from the page after the settle. */
+  field?: { ref: string; value: string };
+  /** What the action did, in one line computed in code (`outcomeLine`): the first line of the evidence. */
+  outcome?: string;
   /** Overall judgement computed from the above. */
   changed: boolean;
+}
+
+/** Facts about an action that the snapshots alone cannot show, from the browser and the tab manager (`diffSnapshots`). */
+export interface OutcomeFacts {
+  newDocument?: boolean;
+  status?: number;
+  loadError?: string;
+  loadUrl?: string;
+  pending?: { url: string; ms: number };
+  newTab?: { id: string; url: string };
+  tabClosed?: string;
+  download?: string;
+  field?: { ref: string; value: string };
 }
 
 export function diffSnapshots(
@@ -77,6 +109,8 @@ export function diffSnapshots(
     roleTags?: boolean;
     /** Also compare `invalid` (a field turning invalid or valid), for a caller that asks for validation (17 Nov). */
     validation?: boolean;
+    /** What the browser saw beyond the snapshots (a load's status or failure, one still on its way, a tab, a download, a field read back). */
+    facts?: OutcomeFacts;
   } = {},
 ): ActionEvidence {
   const describe = (n: SnapNode, url: string) => describeNode(n, extras.compactFor !== undefined ? url : undefined, extras.roleTags);
@@ -145,7 +179,15 @@ export function diffSnapshots(
   const ba = breadcrumbOf(after);
   const scrollDelta = { x: Math.round(after.scroll.x - before.scroll.x), y: Math.round(after.scroll.y - before.scroll.y) };
   const dialogs = extras.dialogs ?? [];
+  const f = extras.facts ?? {};
   const changed =
+    // A load on its way, a failed one, a new document at the same address, a tab, a download: the action did something.
+    !!f.pending ||
+    !!f.loadError ||
+    !!f.newDocument ||
+    !!f.newTab ||
+    !!f.tabClosed ||
+    !!f.download ||
     navigated ||
     added.length > 0 ||
     removed.length > 0 ||
@@ -159,7 +201,7 @@ export function diffSnapshots(
     before.focusedRef !== after.focusedRef ||
     (extras.writes?.length ?? 0) > 0;
 
-  return {
+  const ev: ActionEvidence = {
     urlBefore: before.url,
     urlAfter: after.url,
     navigated,
@@ -183,8 +225,55 @@ export function diffSnapshots(
     textChanged,
     ...(ha !== hb ? { heading: { before: hb, after: ha } } : ha && navigated ? { heading: { before: hb, after: ha } } : {}),
     ...(ba && (navigated || ba.parts.join("\n") !== (bb?.parts ?? []).join("\n")) ? { breadcrumb: { before: bb?.parts ?? [], after: ba.parts, name: ba.name } } : {}),
+    ...(f.newDocument ? { newDocument: true } : {}),
+    ...(f.status !== undefined ? { status: f.status } : {}),
+    ...(f.loadError ? { loadError: f.loadError, ...(f.loadUrl ? { loadUrl: f.loadUrl } : {}) } : {}),
+    ...(f.pending ? { pending: f.pending } : {}),
+    ...(f.newTab ? { newTab: f.newTab } : {}),
+    ...(f.tabClosed ? { tabClosed: f.tabClosed } : {}),
+    ...(f.download ? { download: f.download } : {}),
+    ...(f.field ? { field: f.field } : {}),
     changed,
   };
+  ev.outcome = outcomeLine(ev);
+  return ev;
+}
+
+/**
+ * What an action did, in one line computed in code: where it navigated (with the document's HTTP status), a load that
+ * failed or is still on its way, a tab opened or closed, a dialog, a download, what the field it typed into shows now,
+ * else "page changed" or "no change". "no change" only when nothing changed and no load is under way. With
+ * `compactUrls`, an address change within one path is said as its changed parameters (`sameAddressChange`).
+ */
+export function outcomeLine(ev: ActionEvidence, { compactUrls = false }: { compactUrls?: boolean } = {}): string {
+  const parts: string[] = [];
+  const http = ev.status !== undefined ? ` (HTTP ${ev.status})` : "";
+  if (ev.tabClosed) parts.push(ev.tabClosed.replace(/[.\s]+$/, ""));
+  if (ev.newTab) parts.push(`opened a new tab ${ev.newTab.id}: ${ev.newTab.url}${http}; now working in it (switch_tab goes back)`);
+  else if (ev.loadError) parts.push(`the page did not load: ${ev.loadError} for ${ev.loadUrl ?? ev.urlAfter}`);
+  else if (ev.pending) parts.push(`still loading ${ev.pending.url} (asked for ${(ev.pending.ms / 1000).toFixed(1)} s ago, not arrived yet)`);
+  else if (ev.navigated) parts.push(`navigated to ${(compactUrls && sameAddressChange(ev.urlBefore, ev.urlAfter)) || ev.urlAfter}${http}`);
+  else if (ev.newDocument) parts.push(`loaded ${ev.urlAfter} again${http}`);
+  for (const d of ev.dialogs) parts.push(`${d.type} dialog opened: "${clip(d.message, 100)}" (auto-${d.handledWith}ed)`);
+  if (ev.download) parts.push(ev.download);
+  if (ev.field) parts.push(`${ev.field.ref} now shows "${clip(ev.field.value, 80)}"`);
+  // Anything else the page did besides what is named above.
+  const loaded = !!(ev.newTab || ev.loadError || ev.pending || ev.navigated || ev.newDocument);
+  const more =
+    ev.addedCount > 0 ||
+    ev.removedCount > 0 ||
+    ev.stateChanges.length > 0 ||
+    !!ev.textChanged ||
+    ev.titleBefore !== ev.titleAfter ||
+    ev.scrollDelta.x !== 0 ||
+    ev.scrollDelta.y !== 0 ||
+    (ev.writes?.length ?? 0) > 0 ||
+    ev.valueChanges.some((v) => v.ref !== ev.field?.ref);
+  const focus = !ev.field && ev.focusedBefore !== ev.focusedAfter;
+  // Focus alone (a clicked button takes it) is no reaction of the page's: said as such, not as "page changed".
+  if (!parts.length) parts.push(!ev.changed ? "no change" : !more && focus && !ev.dialogs.length ? `only the focus moved (to ${ev.focusedAfter ?? "nothing"})` : "page changed");
+  else if (!loaded && (more || focus)) parts.push("page changed");
+  return parts.join("; ");
 }
 
 /** Controls whose own text (a select's options, a button's label) is not the heading's words when nested in one. */
@@ -258,27 +347,30 @@ function unlistedTabs(ev: ActionEvidence, listed: string[], onScreen: (t: string
   return `- ${n} new tab(s) not listed above: ${named.join(" ; ")}${n > named.length ? ` (+${n - named.length} more)` : ""}`;
 }
 
-export function formatEvidence(ev: ActionEvidence, { shown, lists = true, compactUrls = false, newDocument = false }: { shown?: string; lists?: boolean; compactUrls?: boolean; newDocument?: boolean } = {}): string {
+export function formatEvidence(
+  ev: ActionEvidence,
+  { shown, lists = true, compactUrls = false, newDocument = false, outcome = true }: { shown?: string; lists?: boolean; compactUrls?: boolean; newDocument?: boolean; outcome?: boolean } = {},
+): string {
+  if (!outcome) return legacyEvidence(ev, { shown, lists, compactUrls, newDocument });
   const refIn = (s: string) => /^\[((?:f\d+)?e\d+)\]/.exec(s)?.[1];
   // The same items as without `shown`, less the ones it prints.
   const added = !lists ? [] : ev.added.slice(0, 5).filter((a) => !(shown && refIn(a) && shown.includes(`[${refIn(a)}]`)));
   const newText = !lists ? [] : ev.newText.slice(0, 5).filter((t) => !(shown && shown.includes(t.replace(/\s+/g, " ").trim())));
   // A new document (18 Nov, the open MCP): every element of the earlier one is gone, so naming three of them tells
   // nothing; the count stays. (Amazon's next results page listed three of the last page's links, about 400 characters.)
-  const removed = lists && !(compactUrls && newDocument) ? ev.removed : [];
+  const removed = lists && !(compactUrls && (newDocument || ev.newDocument)) ? ev.removed : [];
   const lines: string[] = [];
-  if (!ev.changed) {
-    lines.push("EVIDENCE: no observable change (same URL, no new/removed elements, no value/state changes, no text changes).");
-  } else {
-    lines.push("EVIDENCE:");
-    if (ev.navigated) lines.push(`- navigated: ${(compactUrls && sameAddressChange(ev.urlBefore, ev.urlAfter)) || `${ev.urlBefore} → ${ev.urlAfter}`}`);
+  // The outcome first (where it navigated, with its HTTP status, what a field shows, a dialog, a tab, a download, or no
+  // change): it replaces the old header sentence and the navigated, dialog and field-value lines it says already.
+  lines.push(`EVIDENCE: ${outcomeLine(ev, { compactUrls })}`);
+  if (ev.changed) {
     if (ev.titleBefore !== ev.titleAfter) lines.push(`- title: "${clip(ev.titleBefore, 60)}" → "${clip(ev.titleAfter, 60)}"`);
     // The page's own heading and breadcrumb when they changed or the page moved, unless the screen printed with this
     // evidence already shows them (a breadcrumb by its own name line).
     if (ev.heading?.after && !(shown && shown.includes(ev.heading.after))) lines.push(`- page heading: "${ev.heading.after}"`);
     if (ev.breadcrumb && !(shown && ev.breadcrumb.name && shown.includes(ev.breadcrumb.name))) lines.push(`- breadcrumb: ${ev.breadcrumb.after.join(" › ")}`);
-    if (ev.dialogs.length) for (const d of ev.dialogs) lines.push(`- ${d.type} dialog "${clip(d.message, 100)}" was auto-${d.handledWith}ed`);
-    if (ev.valueChanges.length) for (const v of ev.valueChanges.slice(0, 6)) lines.push(`- value ${v.ref}: "${v.from}" → "${v.to}"`);
+    const values = ev.valueChanges.filter((v) => v.ref !== ev.field?.ref);
+    for (const v of values.slice(0, 6)) lines.push(`- value ${v.ref}: "${v.from}" → "${v.to}"`);
     if (ev.stateChanges.length) lines.push(`- state: ${ev.stateChanges.slice(0, 6).join("; ")}`);
     if (ev.addedCount) lines.push(`- ${ev.addedCount} new interactive element(s)${added.length ? ": " + added.slice(0, 5).join(" ; ") : ""}`);
     // Additive (17 Nov): the line above lists the first five new elements in page order, so a tablist after them (Google
@@ -287,30 +379,72 @@ export function formatEvidence(ev: ActionEvidence, { shown, lists = true, compac
     // with none left out there is no line. It repairs what the reply shows; it does not claim a reader will open a tab.
     const tabsLine = lists ? unlistedTabs(ev, added, (t) => !!(shown && refIn(t) && shown.includes(`[${refIn(t)}]`))) : "";
     if (tabsLine) lines.push(tabsLine);
-    if (ev.removedCount) lines.push(`- ${ev.removedCount} element(s) removed${removed.length ? ": " + removed.slice(0, 3).join(" ; ") : compactUrls && newDocument && lists ? " (the earlier page's)" : ""}`);
+    if (ev.removedCount) lines.push(`- ${ev.removedCount} element(s) removed${removed.length ? ": " + removed.slice(0, 3).join(" ; ") : compactUrls && (newDocument || ev.newDocument) && lists ? " (the earlier page's)" : ""}`);
     if (newText.length) lines.push(`- new text: ${newText.slice(0, 5).map((t) => `"${t}"`).join(", ")}`);
     if (ev.textChanged && !ev.newText.length) lines.push("- visible text changed");
     if (ev.scrollDelta.y || ev.scrollDelta.x) lines.push(`- scrolled by (${ev.scrollDelta.x}, ${ev.scrollDelta.y})`);
     if (ev.focusedBefore !== ev.focusedAfter) lines.push(`- focus: ${ev.focusedBefore ?? "none"} → ${ev.focusedAfter ?? "none"}`);
-    // Identical requests (an autocomplete's lookups) once, with their count; the first 4 kinds.
-    const kinds = new Map<string, { line: string; n: number }>();
-    for (const w of ev.writes ?? []) {
-      let path = w.url;
-      try {
-        path = new URL(w.url).pathname;
-      } catch {}
-      const outcome = w.failed ? `FAILED (${w.failed})` : w.status !== undefined ? String(w.status) : "no response yet";
-      const key = `${w.method} ${path} ${outcome}`;
-      const seen = kinds.get(key);
-      if (seen) seen.n++;
-      else kinds.set(key, { line: `- server: ${w.method} ${clip(path, 80)} → ${outcome}${w.ok ? "" : w.failed || (w.status ?? 0) >= 400 ? " — the server did NOT accept this" : ""}${w.ms !== undefined ? ` (${(w.ms / 1000).toFixed(1)}s)` : ""}`, n: 1 });
-    }
-    for (const { line, n } of [...kinds.values()].slice(0, 4)) lines.push(n > 1 ? `${line} ×${n}` : line);
+    lines.push(...writeLines(ev));
   }
   const net = ev.network.requests ? `${ev.network.requests} request(s)${ev.network.failed ? `, ${ev.network.failed} failed` : ""}` : "no network";
   const settle = ev.settle ? `${ev.settle.networkIdle ? "network idle" : "NETWORK STILL BUSY"}, ${ev.settle.mutationsQuiet ? "DOM quiet" : "DOM still mutating"}` : "";
   lines.push(`- ${net}${settle ? `; ${settle}` : ""}`);
   return lines.join("\n");
+}
+
+/**
+ * The evidence as it read before the outcome line (`formatEvidence` with `outcome: false`): a header sentence when
+ * nothing changed, else the navigated, dialog and value lines. The open MCP keeps it: its replies are a public format,
+ * measured for tokens, with clients and tests reading these lines.
+ */
+function legacyEvidence(ev: ActionEvidence, { shown, lists, compactUrls, newDocument }: { shown?: string; lists: boolean; compactUrls: boolean; newDocument: boolean }): string {
+  const refIn = (s: string) => /^\[((?:f\d+)?e\d+)\]/.exec(s)?.[1];
+  const added = !lists ? [] : ev.added.slice(0, 5).filter((a) => !(shown && refIn(a) && shown.includes(`[${refIn(a)}]`)));
+  const newText = !lists ? [] : ev.newText.slice(0, 5).filter((t) => !(shown && shown.includes(t.replace(/\s+/g, " ").trim())));
+  const removed = lists && !(compactUrls && newDocument) ? ev.removed : [];
+  const lines: string[] = [];
+  if (!ev.changed) {
+    lines.push("EVIDENCE: no observable change (same URL, no new/removed elements, no value/state changes, no text changes).");
+  } else {
+    lines.push("EVIDENCE:");
+    if (ev.navigated) lines.push(`- navigated: ${(compactUrls && sameAddressChange(ev.urlBefore, ev.urlAfter)) || `${ev.urlBefore} → ${ev.urlAfter}`}`);
+    if (ev.titleBefore !== ev.titleAfter) lines.push(`- title: "${clip(ev.titleBefore, 60)}" → "${clip(ev.titleAfter, 60)}"`);
+    if (ev.heading?.after && !(shown && shown.includes(ev.heading.after))) lines.push(`- page heading: "${ev.heading.after}"`);
+    if (ev.breadcrumb && !(shown && ev.breadcrumb.name && shown.includes(ev.breadcrumb.name))) lines.push(`- breadcrumb: ${ev.breadcrumb.after.join(" › ")}`);
+    if (ev.dialogs.length) for (const d of ev.dialogs) lines.push(`- ${d.type} dialog "${clip(d.message, 100)}" was auto-${d.handledWith}ed`);
+    if (ev.valueChanges.length) for (const v of ev.valueChanges.slice(0, 6)) lines.push(`- value ${v.ref}: "${v.from}" → "${v.to}"`);
+    if (ev.stateChanges.length) lines.push(`- state: ${ev.stateChanges.slice(0, 6).join("; ")}`);
+    if (ev.addedCount) lines.push(`- ${ev.addedCount} new interactive element(s)${added.length ? ": " + added.slice(0, 5).join(" ; ") : ""}`);
+    const tabsLine = lists ? unlistedTabs(ev, added, (t) => !!(shown && refIn(t) && shown.includes(`[${refIn(t)}]`))) : "";
+    if (tabsLine) lines.push(tabsLine);
+    if (ev.removedCount) lines.push(`- ${ev.removedCount} element(s) removed${removed.length ? ": " + removed.slice(0, 3).join(" ; ") : compactUrls && newDocument && lists ? " (the earlier page's)" : ""}`);
+    if (newText.length) lines.push(`- new text: ${newText.slice(0, 5).map((t) => `"${t}"`).join(", ")}`);
+    if (ev.textChanged && !ev.newText.length) lines.push("- visible text changed");
+    if (ev.scrollDelta.y || ev.scrollDelta.x) lines.push(`- scrolled by (${ev.scrollDelta.x}, ${ev.scrollDelta.y})`);
+    if (ev.focusedBefore !== ev.focusedAfter) lines.push(`- focus: ${ev.focusedBefore ?? "none"} → ${ev.focusedAfter ?? "none"}`);
+    lines.push(...writeLines(ev));
+  }
+  const net = ev.network.requests ? `${ev.network.requests} request(s)${ev.network.failed ? `, ${ev.network.failed} failed` : ""}` : "no network";
+  const settle = ev.settle ? `${ev.settle.networkIdle ? "network idle" : "NETWORK STILL BUSY"}, ${ev.settle.mutationsQuiet ? "DOM quiet" : "DOM still mutating"}` : "";
+  lines.push(`- ${net}${settle ? `; ${settle}` : ""}`);
+  return lines.join("\n");
+}
+
+/** The server lines: identical requests (an autocomplete's lookups) once, with their count; the first 4 kinds. */
+function writeLines(ev: ActionEvidence): string[] {
+  const kinds = new Map<string, { line: string; n: number }>();
+  for (const w of ev.writes ?? []) {
+    let path = w.url;
+    try {
+      path = new URL(w.url).pathname;
+    } catch {}
+    const outcome = w.failed ? `FAILED (${w.failed})` : w.status !== undefined ? String(w.status) : "no response yet";
+    const key = `${w.method} ${path} ${outcome}`;
+    const seen = kinds.get(key);
+    if (seen) seen.n++;
+    else kinds.set(key, { line: `- server: ${w.method} ${clip(path, 80)} → ${outcome}${w.ok ? "" : w.failed || (w.status ?? 0) >= 400 ? " — the server did NOT accept this" : ""}${w.ms !== undefined ? ` (${(w.ms / 1000).toFixed(1)}s)` : ""}`, n: 1 });
+  }
+  return [...kinds.values()].slice(0, 4).map(({ line, n }) => (n > 1 ? `${line} ×${n}` : line));
 }
 
 /**

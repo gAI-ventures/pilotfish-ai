@@ -103,6 +103,18 @@ says what it chose. Sign-ins, codes and final steps the person hasn't approved s
 pf.tasks.create("Book a table for two at 8 pm tomorrow at Olive, Bandra", askMode="accept_all")
 ```
 
+### How hard a task thinks and checks
+
+`"reasoning": "low"` is the cheapest and quickest (one cheap check at the end); `"medium"`; `"high"` is the default
+(a cheap check first and a stronger one when in doubt, the plan revised when an answer is rejected or the run stalls,
+a stronger model for a few steps on a stall); `"extra"` has a stronger model do the task, checks every milestone and
+has a second judge settle disagreements. A follow-up keeps the session's unless it sets its own; with a picked
+`model`, that model does every step.
+
+```python
+pf.tasks.run("Compare the three cheapest 65-inch TVs on example.com", reasoning="extra")
+```
+
 ## Structured output
 
 Give a JSON Schema (root `type: "object"`) and the result's `data` validates against it:

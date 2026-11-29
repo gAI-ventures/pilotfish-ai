@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { launch, type Browser, type Page, ActionError } from "./index.js";
+import { HISTORY_STEP_MS } from "./page.js";
 
 const E2E = process.env.PILOTFISH_E2E === "1";
 
@@ -18,6 +19,7 @@ interface Route {
   body: string;
   type?: string;
   delayMs?: number;
+  headers?: Record<string, string>;
 }
 
 function startServer(routes: Record<string, (url: URL) => Route>, host = "127.0.0.1"): Promise<{ server: Server; origin: string }> {
@@ -27,7 +29,7 @@ function startServer(routes: Record<string, (url: URL) => Route>, host = "127.0.
       const handler = routes[url.pathname] ?? ((): Route => ({ status: 404, body: "nope" }));
       const r = handler(url);
       const send = () => {
-        res.writeHead(r.status ?? 200, { "content-type": r.type ?? "text/html; charset=utf-8" });
+        res.writeHead(r.status ?? 200, { "content-type": r.type ?? "text/html; charset=utf-8", ...(r.headers ?? {}) });
         res.end(r.body);
       };
       if (r.delayMs) setTimeout(send, r.delayMs);
@@ -50,7 +52,11 @@ describe.skipIf(!E2E)("browser e2e", () => {
     b = await startServer({
       "/frame": () => ({ body: page(`<button id="inner" onclick="document.title='clicked-in-oopif'">inner</button>`) }),
     }, "localhost");
+    let slowBackHits = 0;
     a = await startServer({
+      // A page kept out of the back/forward cache (no-store) whose server answers at once the first time and takes 12 s
+      // after that: going back to it starts a load that commits only when it answers.
+      "/slow-back": () => ({ body: page(`<a id="next" href="/second">next</a>`), headers: { "cache-control": "no-store" }, ...(slowBackHits++ > 0 ? { delayMs: 12_000 } : {}) }),
       // Pseudo-elements over a click target: the label's ::before of a custom checkbox, the target's own and its
       // child's (these take the click to it), and a wrapper's, a sibling's or body's (these take it away).
       "/pseudo": (u) => {
@@ -386,6 +392,25 @@ describe.skipIf(!E2E)("browser e2e", () => {
     const png = await p.screenshot();
     expect(png.subarray(1, 4).toString()).toBe("PNG");
     await p.close();
+  });
+
+  it("a back whose page is slow to answer returns after HISTORY_STEP_MS, the load still on its way (29 Nov: 15 s)", async () => {
+    // Without the back/forward cache (Chrome keeps even a no-store page in it): going back loads the page again.
+    const own = await launch({ headless: true, args: ["--disable-features=BackForwardCache"] });
+    try {
+      const p = await own.newPage();
+      await p.navigate(`${a.origin}/slow-back`);
+      await p.navigate(`${a.origin}/second`);
+      const started = Date.now();
+      expect(await p.goBack()).toBe(true);
+      const tookMs = Date.now() - started;
+      // The settle after an action waits for a load it started (Page.navigationStartedAt); goBack itself does not hold on.
+      expect(tookMs).toBeGreaterThanOrEqual(HISTORY_STEP_MS - 500);
+      expect(tookMs).toBeLessThan(HISTORY_STEP_MS + 2_000);
+      expect(p.navigationPending).toBe(true);
+    } finally {
+      await own.close();
+    }
   });
 
   it("goes back at once in an app that changes its address by script (28 Nov: 15 s per back)", async () => {

@@ -11,7 +11,7 @@
 // interactive and scrollable elements carry refs; everything else is context
 // text, collapsed and capped so a typical page lands in the 2–8K token range.
 
-import { inBand, nodeKey, textOf, type SnapNode, type Snapshot, pageAttrs } from "./snapshot.js";
+import { coverName, inBand, nodeKey, textOf, type SnapNode, type Snapshot, pageAttrs } from "./snapshot.js";
 
 export interface SerializeOptions {
   /** Hard cap on output characters. Default 24_000 (~6K tokens). */
@@ -142,6 +142,8 @@ export function serializeSnapshot(snap: Snapshot, opts: SerializeOptions = {}): 
   let newRefLines = 0;
   /** Indexes in `lines` of table rows printed on one line (rowLine). */
   const rowLines: number[] = [];
+  /** The layers drawn over printed elements (`SnapNode.coveredBy`), named once above the page. */
+  const covers: SnapNode[] = [];
 
   const root = opts.rootRef ? snap.byRef.get(opts.rootRef) : snap.root;
   if (!root) return `(no element ${opts.rootRef})`;
@@ -236,7 +238,8 @@ export function serializeSnapshot(snap: Snapshot, opts: SerializeOptions = {}): 
     }
     if (n.ref) {
       const star = prevKeys && !prevKeys.has(nodeKey(n)) ? "*" : "";
-      const scroll = n.scrollable ? "|SCROLL|" : "";
+      if (n.coveredBy && !covers.includes(n.coveredBy)) covers.push(n.coveredBy);
+      const scroll = `${n.coveredBy ? "|COVERED|" : ""}${n.scrollable ? "|SCROLL|" : ""}`;
       const own = n.tag === "select" ? { text: "", clipped: false } : inlineInfo(n, maxText);
       const inner = own.text;
       const attrs = attrString(n, inner, opts.compactAttrs ? snap.url : undefined, opts.roleTags);
@@ -386,6 +389,7 @@ export function serializeSnapshot(snap: Snapshot, opts: SerializeOptions = {}): 
   }
 
   const header: string[] = [];
+  for (const c of covers.slice(0, 2)) header.push(`(covered by ${c.role === "dialog" || c.role === "alertdialog" || c.tag === "dialog" ? "the dialog" : "the layer"} "${clip(coverName(c), 80)}" drawn over the page: elements marked |COVERED| are under it and a click on one hits it. Close it, or act inside it, first.)`);
   if (offscreen.above) header.push(`(${offscreen.above} interactive elements above the viewport; scroll up to reveal)`);
   const body = lines.join("\n");
   const footer: string[] = [];

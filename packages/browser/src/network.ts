@@ -43,6 +43,16 @@ export function siteOf(host: string): string {
   return p.isIp ? h : (p.domain ?? h);
 }
 
+/**
+ * The registrable domain of a host under a public (ICANN) suffix, else null: words that only look like one ("e.g",
+ * "node.js"), IP addresses and single labels are no site.
+ */
+export function publicSiteOf(host: string): string | null {
+  const h = host.trim().toLowerCase().replace(/\.$/, "");
+  const p = parseDomain(h);
+  return !p.isIp && p.isIcann && p.domain ? p.domain : null;
+}
+
 function hostOf(url: string): string {
   try {
     return new URL(url).hostname;
@@ -80,6 +90,18 @@ export function isNoiseRequest(url: string, pageHost: string): boolean {
   return NOISE_PATH.test(path) || STATIC_PATH.test(path);
 }
 
+/**
+ * What a request is, for an `ignore` predicate that needs more than its URL: its resource type and the frame that made
+ * it. A main-frame document request is the page the action loads (a link to another site included), never noise.
+ */
+export interface RequestInfo {
+  type: string;
+  frameId?: string;
+}
+
+/** A filter on in-flight or recent requests: true leaves the request out. */
+export type RequestFilter = (url: string, r: RequestInfo) => boolean;
+
 /** A WebSocket the page opened: when, whether its handshake is done, and its latest frame each way (0: none yet). */
 export interface SocketActivity {
   url: string;
@@ -89,13 +111,30 @@ export interface SocketActivity {
   lastReceived: number;
 }
 
+/**
+ * How long a request whose response headers arrived still counts as in flight while its body comes. A page that never
+ * reads a fetch's body (an optimistic "Add" that fires a POST and moves on) leaves Chrome holding the body, and no
+ * loadingFinished ever comes: counted as pending, it cost every later action on the site 6-9 s (29 Nov realtasks).
+ */
+export const BODY_GRACE_MS = 1_000;
+
+/** A request in flight: what it is, which document made it, and when its response headers arrived. */
+interface InflightRequest {
+  url: string;
+  type: string;
+  frameId?: string;
+  loaderId?: string;
+  startedAt: number;
+  respondedAt?: number;
+}
+
 export class NetworkTracker {
-  private readonly inflight = new Map<string, { url: string; type: string; startedAt: number }>();
+  private readonly inflight = new Map<string, InflightRequest>();
   /** Open WebSockets (bounded): pages that get their results over one (Wolfram|Alpha's pods) send no request for them. */
   private readonly sockets = new Map<string, SocketActivity>();
   private readonly writes = new Map<string, WriteRequest>();
   /** Start times and URLs of recent requests (bounded), for "did this action cause any network activity?". */
-  private readonly recent: Array<{ t: number; url: string; type: string }> = [];
+  private readonly recent: Array<{ t: number; url: string; type: string; frameId?: string }> = [];
   private total = 0;
   private failed = 0;
   private lastActivityAt = Date.now();
@@ -106,8 +145,9 @@ export class NetworkTracker {
   constructor(private readonly session: CDPSession) {
     this.disposers.push(
       session.on("Network.requestWillBeSent", (e) => {
-        this.inflight.set(e.requestId, { url: e.request.url, type: e.type ?? "Other", startedAt: Date.now() });
-        this.recent.push({ t: Date.now(), url: e.request.url, type: e.type ?? "Other" });
+        const frame = e.frameId ? { frameId: e.frameId } : {};
+        this.inflight.set(e.requestId, { url: e.request.url, type: e.type ?? "Other", ...frame, ...(e.loaderId ? { loaderId: e.loaderId } : {}), startedAt: Date.now() });
+        this.recent.push({ t: Date.now(), url: e.request.url, type: e.type ?? "Other", ...frame });
         if (this.recent.length > 400) this.recent.shift();
         this.total++;
         this.lastActivityAt = Date.now();
@@ -123,6 +163,13 @@ export class NetworkTracker {
       session.on("Network.responseReceived", (e) => {
         const w = this.writes.get(e.requestId);
         if (w) w.status = e.response.status;
+        const r = this.inflight.get(e.requestId);
+        if (r) r.respondedAt = Date.now();
+      }),
+      // A frame that committed another document: what its earlier document still had in flight is not this page's to
+      // wait for (Chrome does not always end it: a body nobody read stayed "in flight" on every later page).
+      session.on("Page.frameNavigated", (e: Protocol.Page.FrameNavigatedEvent) => {
+        for (const [id, r] of this.inflight) if (r.frameId === e.frame.id && r.loaderId && r.loaderId !== e.frame.loaderId) this.inflight.delete(id);
       }),
       session.on("Network.loadingFinished", (e) => this.finish(e.requestId)),
       session.on("Network.loadingFailed", (e: Protocol.Network.LoadingFailedEvent) => {
@@ -179,57 +226,62 @@ export class NetworkTracker {
     if (this.inflight.delete(requestId)) this.lastActivityAt = Date.now();
   }
 
+  /** Its response headers came more than BODY_GRACE_MS ago: a body still unread or still streaming, nothing to wait for. */
+  private answered(r: InflightRequest, now: number): boolean {
+    return r.respondedAt !== undefined && now - r.respondedAt > BODY_GRACE_MS;
+  }
+
   /** Number of requests considered "pending" for idleness purposes. `ignore` drops e.g. telemetry/third-party URLs. */
-  pendingCount(now = Date.now(), ignore?: (url: string) => boolean): number {
+  pendingCount(now = Date.now(), ignore?: RequestFilter): number {
     let n = 0;
     for (const r of this.inflight.values()) {
       if (r.type === "WebSocket" || r.type === "EventSource" || r.type === "Media") continue;
-      if (now - r.startedAt > this.longPollMs) continue;
-      if (ignore?.(r.url)) continue;
+      if (now - r.startedAt > this.longPollMs || this.answered(r, now)) continue;
+      if (ignore?.(r.url, r)) continue;
       n++;
     }
     return n;
   }
 
   /** In-flight XHR/fetch requests (the data a single-page app renders from), excluding long polls and `ignore`d URLs. */
-  pendingData(now = Date.now(), ignore?: (url: string) => boolean, maxAgeMs = this.longPollMs): number {
+  pendingData(now = Date.now(), ignore?: RequestFilter, maxAgeMs = this.longPollMs): number {
     let n = 0;
     for (const r of this.inflight.values()) {
       if (r.type !== "XHR" && r.type !== "Fetch") continue;
-      if (now - r.startedAt > maxAgeMs) continue;
-      if (ignore?.(r.url)) continue;
+      if (now - r.startedAt > maxAgeMs || this.answered(r, now)) continue;
+      if (ignore?.(r.url, r)) continue;
       n++;
     }
     return n;
   }
 
-  /** All in-flight requests except WebSockets/EventSources, including long-running ones (for diagnostics). */
-  inflightTotal(): number {
+  /** All in-flight requests except WebSockets/EventSources, including long-running ones (answered ones aside). */
+  inflightTotal(now = Date.now()): number {
     let n = 0;
-    for (const r of this.inflight.values()) if (r.type !== "WebSocket" && r.type !== "EventSource") n++;
+    for (const r of this.inflight.values()) if (r.type !== "WebSocket" && r.type !== "EventSource" && !this.answered(r, now)) n++;
     return n;
   }
 
   /** Requests started at or after `since` that are still in flight (long polls and `ignore`d URLs left out). */
-  pendingSince(since: number, ignore?: (url: string) => boolean, now = Date.now()): number {
+  pendingSince(since: number, ignore?: RequestFilter, now = Date.now()): number {
     let n = 0;
     for (const r of this.inflight.values()) {
-      if (r.startedAt < since || now - r.startedAt > this.longPollMs) continue;
+      if (r.startedAt < since || now - r.startedAt > this.longPollMs || this.answered(r, now)) continue;
       if (r.type === "WebSocket" || r.type === "EventSource" || r.type === "Media" || r.type === "Ping") continue;
-      if (ignore?.(r.url)) continue;
+      if (ignore?.(r.url, r)) continue;
       n++;
     }
     return n;
   }
 
   /** Requests started at or after `since`, excluding ones `ignore` rejects (telemetry, third party). */
-  requestsSince(since: number, ignore?: (url: string) => boolean): number {
+  requestsSince(since: number, ignore?: RequestFilter): number {
     let n = 0;
     for (let i = this.recent.length - 1; i >= 0; i--) {
       const r = this.recent[i]!;
       if (r.t < since) break;
       if (r.type === "WebSocket" || r.type === "EventSource" || r.type === "Ping") continue;
-      if (ignore?.(r.url)) continue;
+      if (ignore?.(r.url, r)) continue;
       n++;
     }
     return n;
@@ -261,7 +313,7 @@ export class NetworkTracker {
  */
 export async function waitForNetworkIdle(
   trackers: Iterable<NetworkTracker>,
-  { quietMs = 500, timeoutMs = 3_000, maxPending = 0, ignore }: { quietMs?: number; timeoutMs?: number; maxPending?: number; ignore?: (url: string) => boolean } = {},
+  { quietMs = 500, timeoutMs = 3_000, maxPending = 0, ignore }: { quietMs?: number; timeoutMs?: number; maxPending?: number; ignore?: RequestFilter } = {},
 ): Promise<boolean> {
   const list = [...trackers];
   const deadline = Date.now() + timeoutMs;
@@ -278,6 +330,22 @@ export async function waitForNetworkIdle(
     await new Promise((r) => setTimeout(r, 50));
   }
   return false;
+}
+
+/**
+ * The header the hosted proxy forwarder puts on error responses of its own (a gateway it could not reach, traffic held,
+ * a target it may not reach), with a short code as its value: a page answered with it is the exit failing, never the
+ * site. Chrome never shows a CONNECT tunnel's answer to a page (it reports ERR_TUNNEL_CONNECTION_FAILED), so only a
+ * plain-http request's error page carries it to the browser.
+ */
+export const PROXY_ERROR_HEADER = "x-pilotfish-proxy-error";
+
+/**
+ * Whether a request is the main frame's document (a page load: a link, a redirect, a form, a reload), whatever its site.
+ * The settle waits for it: a link to another site is still the action's own load, never third-party noise.
+ */
+export function isMainDocument(r: RequestInfo | undefined, mainFrameId: string): boolean {
+  return !!r && r.type === "Document" && r.frameId === mainFrameId;
 }
 
 /** Ranges a page must not reach through us (RFC 6890: not globally reachable). */

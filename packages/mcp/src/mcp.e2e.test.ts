@@ -747,7 +747,7 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
     const current = textOf(await client.callTool({ name: "browser_snapshot", arguments: {} }));
     // Policy, then a page only a person can pass, still checked with the flag.
     const del = await client.callTool({ name: "browser_click", arguments: { ref: ref(/\[(e\d+)\]<button[^\n]*Delete draft/, current), snapshot: false } });
-    expect(del.isError).toBe(true);
+    expect(del.isError, textOf(del)).toBe(true);
     expect(textOf(del)).toMatch(/Blocked by policy: Target looks irreversible/);
     const otp = textOf(await client.callTool({ name: "browser_click", arguments: { ref: ref(/\[(e\d+)\]<a[^\n]*Verify/, current), snapshot: false } }));
     expect(otp).toMatch(/NEEDS A PERSON \(otp/);
@@ -803,12 +803,17 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
     expect(signIn.isError, textOf(signIn)).toBeFalsy();
     expect(textOf(signIn)).toContain("Signed out");
     // A modal dialog makes the background inert: a ref given before it opened is found covered by the hit test, never
-    // clicked through it; the existing cover handling (autoDismiss) closes the dialog by its own button and says so.
+    // clicked through it. The client's own click opened this one, so it is never closed for it (29 Nov, rebuild row 9):
+    // the click is refused naming the dialog and its close control, with the page; that control then closes it.
     expect((await client.callTool({ name: "browser_click", arguments: { ref: ref(/\[(e\d+)\]<button[^\n]*Offers/) } })).isError).toBeFalsy();
     const under = await client.callTool({ name: "browser_click", arguments: { ref: ref(/\[(e\d+)\]<input[^\n]*Where from/) } });
-    expect(under.isError, textOf(under)).toBeFalsy();
-    expect(textOf(under)).toMatch(/^Auto-dismissed \(it covered the target\): popup: [^\n]*Dismiss/);
-    expect(textOf(under)).toMatch(/1 element\(s\) removed: \[e\d+\]<button[^\n]*Dismiss/);
+    expect(under.isError, textOf(under)).toBe(true);
+    expect(textOf(under)).toMatch(/is under the dialog "Save 10% when you sign in[^"]*" drawn over the page; nothing was clicked\. It came up after your own earlier action/);
+    const close = /Its close control: \[(e\d+)\]/.exec(textOf(under))?.[1];
+    expect(close, textOf(under)).toBeTruthy();
+    const closed = await client.callTool({ name: "browser_click", arguments: { ref: close! } });
+    expect(closed.isError, textOf(closed)).toBeFalsy();
+    expect((await client.callTool({ name: "browser_click", arguments: { ref: ref(/\[(e\d+)\]<input[^\n]*Where from/) } })).isError).toBeFalsy();
   }, 90_000);
 
   it("a batch whose last step changed nothing still shows what its earlier steps did, never 'unchanged' of a screen the client never got (18 Nov)", async () => {
@@ -2472,14 +2477,17 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
     try {
       await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/c1`, snapshot: false } });
       let snap = textOf(await c.callTool({ name: "browser_snapshot", arguments: {} }));
+      // The reload is waited for (29 Nov: the settle follows a load the click started), so its reply is the reloaded page,
+      // printed whole. Before, the reply was a short "no observable change" taken before the reload committed.
       const reloaded = textOf(await c.callTool({ name: "browser_click", arguments: { ref: btn(snap, "Reload") } }));
-      expect(reloaded).not.toMatch(/CHANGES ONLY|the same as the page snapshot/);
-      // The next change on the reloaded document (a fresh ref from browser_find, which is no base) is printed whole.
+      expect(reloaded).toContain("PAGE SNAPSHOT");
+      expect(reloaded).not.toMatch(/CHANGES ONLY|the same as the page snapshot|no observable change/);
+      // The next change on the reloaded document is a change list against that whole reply (the same document).
       const found = textOf(await c.callTool({ name: "browser_find", arguments: { query: "Count" } }));
       const counted = textOf(await c.callTool({ name: "browser_click", arguments: { ref: btn(found, "Count") } }));
       expect(counted).toContain("PAGE SNAPSHOT");
       expect(counted).toContain("Stays+");
-      expect(counted).not.toMatch(/CHANGES ONLY|the same as the page snapshot/);
+      expect(counted).toMatch(/CHANGES ONLY since the page snapshot 2 browser results back/);
       snap = textOf(await c.callTool({ name: "browser_snapshot", arguments: {} }));
       const pushed = textOf(await c.callTool({ name: "browser_click", arguments: { ref: btn(snap, "Push view") } }));
       expect(pushed).toContain("PAGE SNAPSHOT");

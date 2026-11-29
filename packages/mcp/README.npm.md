@@ -202,7 +202,10 @@ loaded another document meanwhile), so nothing is known about it either way: loo
 `browser_actions` it stops the steps that are left.
 
 **Confirmations.** Actions that look irreversible (pay, place an order, send, delete) need your yes. A client with
-elicitation asks you; any other client gets the action refused, with the reason.
+elicitation asks you; any other client gets the action refused, with the reason. What counts is what the control says
+(its text or accessible name), never its link address: a link to `/post/…` is no send. After your yes the control is
+found again and checked on the page as it is then, and a payment or order whose result is an error or unclear is not
+pressed again without asking.
 
 **Pages that offer their own tools (WebMCP).** A page can offer tools to agents with WebMCP
 (`document.modelContext.registerTool`, or a `<form toolname>`). pilotfish reads them through Chrome's DevTools

@@ -7,8 +7,11 @@ export { buildTools, DEFAULT_TOOLS, ToolInputs } from "./tools.js";
 export type { ToolName, ToolInput } from "./tools.js";
 export { SecretBroker } from "./secrets.js";
 export type { SecretSpec } from "./secrets.js";
-export { asksForWrite, DefaultPolicy, isPrivateHost, namedFor, namedObject, objectShown, objectWords, parseMoney, totalFromText } from "./policy.js";
+export { approvedByWords, asksForWrite, DefaultPolicy, holdsBack, isPrivateHost, namedFor, namedObject, objectShown, objectWords, parseMoney, totalFromText } from "./policy.js";
 export type { ActionPolicy, ActionContext, PolicyDecision, DefaultPolicyOptions, PreApproval, WriteKind, Money } from "./policy.js";
+export { gateLabel } from "./policy.js";
+export { commitOutcome, keepPersonWords, personWordsOf, precommitFact, verifyBeforeCommit, PRECOMMIT_SYSTEM } from "./precommit.js";
+export type { CommitKind, FieldCheck, FieldModel, PageFacts, PersonWords, PrecommitEvent, PrecommitHints, PrecommitOptions, PrecommitResult } from "./precommit.js";
 export { SYSTEM_PROMPT, SYSTEM_PROMPT_FAST } from "./prompt.js";
 export { TabManager } from "./tabs.js";
 export type { InterventionContext, InterventionRequest, InterventionResponse, InterruptionCleared, SignupDetails, SiteInterruptions, ChallengeSolveRequest, ChallengeSolveOutcome, PreparedSolve, SolveChallenge } from "./interventions.js";
@@ -38,6 +41,29 @@ export {
   type SignInSeen,
   type SignInWay,
 } from "./sign-in.js";
+export {
+  CODE_EXPIRED,
+  CODE_PENDING_MS,
+  chooseSignInMethod,
+  fieldTakes,
+  identifierFits,
+  identifierKindOf,
+  identifierMismatch,
+  OTHER_WAYS,
+  SEND_CODE_CONTROL,
+  sendsCode,
+  SIGN_IN_WHEN_NEEDED,
+  signInFirstAsked,
+  SignInFlows,
+  unresolvedPlaceholders,
+  wordsIdentifier,
+  type FieldTakes,
+  type IdentifierKind,
+  type MethodChoice,
+  type SavedLoginShape,
+  type SignInMethod,
+  type SignInStage,
+} from "./sign-in-flow.js";
 export { UsageMeter, kTokens, costOf, registerModelPrice } from "./usage.js";
 export { challengePolicy, challengePolicyFromEnv, DEFAULT_CHALLENGE_POLICY, MIN_POLL_MS } from "./challenge-policy.js";
 export type { ChallengePolicy, ChallengePolicyOptions, ChallengePolicyOverride } from "./challenge-policy.js";

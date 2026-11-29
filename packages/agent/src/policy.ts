@@ -22,6 +22,16 @@ export interface ActionContext {
   pageTotal?: () => Promise<Money | null>;
   /** The page's text, read on demand at a pay step when the person named what it is for (`DefaultPolicy.expect`). */
   pageText?: () => Promise<string>;
+  /**
+   * The names of the groups the target sits in (a list, a toolbar, a region labelled "Applied filters"): a removal
+   * inside a filter group takes a filter off (a chip's "×"), it deletes nothing.
+   */
+  within?: string;
+  /**
+   * The page's own title and main heading ("Your basket"): a cart page makes a bare removal on it a cart edit. Never
+   * read as a filter group: a page called "Filters" makes no "Delete" on it a filter taken off.
+   */
+  page?: string;
 }
 
 /** Kinds of irreversible step: what a confirmation is about, and what a task can pre-approve. */
@@ -48,7 +58,11 @@ export interface Money {
   text: string;
 }
 
-export type PolicyDecision = { kind: "allow"; note?: string } | { kind: "deny"; reason: string } | { kind: "confirm"; reason: string; write?: WriteKind };
+/**
+ * An allow carries what it lets through when that is a final step: `write` (a kind a pre-approval covered) or `cartEdit`
+ * (taking an item out of a cart), so the agent checks the page against the person's words first (precommit.ts).
+ */
+export type PolicyDecision = { kind: "allow"; note?: string; write?: WriteKind; cartEdit?: true } | { kind: "deny"; reason: string } | { kind: "confirm"; reason: string; write?: WriteKind };
 
 export interface ActionPolicy {
   check(ctx: ActionContext): Promise<PolicyDecision> | PolicyDecision;
@@ -87,10 +101,14 @@ const DEFAULT_IRREVERSIBLE_INTL: Array<{ kind: WriteKind; re: RegExp }> = [
         "payer|acheter maintenant|passer (?:la |ma )?commande|valider (?:la |ma )?commande|confirmer (?:la |ma )?commande|finaliser (?:la |ma )?commande|commander|" +
         "bezahlen|jetzt kaufen|jetzt bezahlen|zahlungspflichtig bestellen|kostenpflichtig bestellen|kauf abschlie(?:ß|ss)en|bestellung (?:absenden|abschicken|best(?:ä|ae)tigen|abschlie(?:ß|ss)en)|" +
         "paga(?: ora)?|acquista ora|conferma (?:l'ordine|ordine|acquisto|pagamento)|effettua (?:l'ordine|ordine)|betalen|nu kopen|bestelling plaatsen|afrekenen|" +
-        "zapłać|kup teraz|zamawiam i płacę|kupuję i płacę|satın al|ödeme yap|siparişi (?:tamamla|onayla)|bayar(?: sekarang)?|beli sekarang|buat pesanan",
+        "zapłać|kup teraz|zamawiam i płacę|kupuję i płacę|satın al|ödeme yap|siparişi (?:tamamla|onayla)|bayar(?: sekarang)?|beli sekarang|buat pesanan|" +
+        // Order now, subscribe, donate (29 Nov: the English list gained them; these are the same steps).
+        "pedir ahora|suscribirse|suscríbete|donar(?: ahora)?|pedir agora|assinar agora|doar(?: agora)?|s'abonner|abonnez-vous|faire un don|" +
+        "jetzt bestellen|abonnieren|jetzt abonnieren|spenden|jetzt spenden|ordina ora|abbonati|dona ora|bestel nu|nu bestellen|abonneren|doneren|" +
+        "zamów teraz|subskrybuj|przekaż darowiznę|sipariş ver|abone ol|bağış yap|pesan sekarang|berlangganan|donasi sekarang",
     ),
   },
-  { kind: "pay", re: /भुगतान करें|अभी खरीदें|ऑर्डर करें|ऑर्डर दें|購入する|今すぐ購入|注文を確定|注文する|支払う|立即购买|提交订单|确认支付|立即支付|去付款|付款|결제하기|구매하기|주문하기/u },
+  { kind: "pay", re: /भुगतान करें|अभी खरीदें|ऑर्डर करें|ऑर्डर दें|सदस्यता लें|दान करें|購入する|今すぐ購入|注文を確定|注文する|今すぐ注文|購読する|寄付する|支払う|立即购买|提交订单|立即下单|立即订购|确认支付|立即支付|去付款|付款|订阅|捐款|결제하기|구매하기|주문하기|지금 주문|구독하기|기부하기/u },
   { kind: "delete", re: words("eliminar|borrar|excluir|apagar|supprimer|effacer|löschen|elimina|cancella|verwijderen|usuń|sil") },
   { kind: "delete", re: /削除|删除|삭제|हटाएं|मिटाएं/u },
   { kind: "send", re: words("enviar|publicar|envoyer|publier|senden|absenden|abschicken|veröffentlichen|invia|pubblica|verzenden|versturen|publiceren|wyślij|opublikuj|gönder|yayınla|kirim") },
@@ -107,18 +125,33 @@ const DEFAULT_IRREVERSIBLE_INTL: Array<{ kind: WriteKind; re: RegExp }> = [
   { kind: "cancel", re: /解約|退会|取消订阅|注销账户|구독 취소|해지/u },
 ];
 
+/**
+ * Subscribe in the listed languages. Alone it is a newsletter or a channel as often as a paid plan, so it is a payment
+ * only with an amount in its words or an order total on the page (`check`); a paid plan's own pay step on the next page
+ * is gated as ever. Before 29 Nov it had no gate at all.
+ */
+const SUBSCRIBE_WORDS = /\b(?:subscribe(?: now)?|suscribirse|suscríbete|assinar agora|s'abonner|abonnez-vous|abonnieren|jetzt abonnieren|abbonati|abonneren|subskrybuj|abone ol|berlangganan)\b|订阅|購読する|구독하기|सदस्यता लें/giu;
+
 /** A filter or sort in those languages: "Filter löschen", "Eliminar filtros" take a filter off, they delete nothing. */
 const FILTER_INTL = words("filter|filtro|filtros|filtre|filtres|filtri|filtry|filtrów|sortierung|ordenación|tri|筛选|フィルター|필터");
 
 const DEFAULT_IRREVERSIBLE: Array<{ kind?: WriteKind; re: RegExp; intl?: boolean }> = [
-  // Going to the checkout page ("Proceed to Checkout") commits nothing: the pay step on it does (approvals were once
-  // asked twice for "Proceed to Checkout" before the one for "Pay & Confirm Booking").
-  { kind: "pay", re: /\b(pay|purchase|buy now|place order|(?<!\b(?:proceed|go|continue|move|head|ready) to )checkout|confirm (order|payment|purchase)|complete (order|purchase))\b/i },
+  // Going to the checkout page commits nothing, whatever the button says ("Checkout", "Secure checkout", "Proceed to
+  // Checkout"): the pay step on it does (approvals were once asked twice for "Proceed to Checkout" before the one for
+  // "Pay & Confirm Booking"; 29 Nov, a cart run told to stop at the payment page was asked to confirm a payment at a bare
+  // "Checkout"). "Checkout & pay" still reads as paying.
+  // "Make payment", "Submit order", "Order now", "Subscribe", "Donate" went through with no approval (29 Nov review).
+  {
+    kind: "pay",
+    re: /\b(pay|purchase|buy now|buy it now|place (?:the |your |my |an )?order|order now|submit (?:the |your |my )?(?:order|payment)|make (?:a |the |your )?payment|complete (?:the |your |my )?payment|authori[sz]e (?:the )?payment|confirm (order|payment|purchase)|complete (order|purchase)|subscribe(?: now)?|start (?:my |your |the )?(?:subscription|membership)|donate(?: now)?)\b/i,
+  },
   // A booking is a final step whatever pays for it (a membership's credits, a day pass): "Book now", "Confirm booking"
   // and a bare "Book" or "Reserve" button committed with no gate at all (19 Nov). "Book a day
   // pass" and "Select <venue>" only choose: they stay out.
   { kind: "pay", re: /\b(book now|book (?:it|this)|confirm (?:(?:the|your|my) )?(?:booking|reservation)|complete (?:(?:the|your|my) )?(?:booking|reservation)|reserve now|confirm (?:and|&) book|book (?:and|&) pay|place (?:the |your )?booking)\b|>\s*(?:book|reserve)\s*<|^\s*(?:book|reserve)\s*$/i },
   { kind: "delete", re: /\b(delete|remove|erase|destroy|wipe)\b/i },
+  // Money sent is a transfer, not a message.
+  { kind: "transfer", re: /\bsend (?:money|funds|payment)\b/i },
   { kind: "send", re: /\b(send|post|publish|tweet|share)\b/i },
   { kind: "transfer", re: /\b(transfer|withdraw|wire)\b/i },
   { kind: "cancel", re: /\b(unsubscribe|cancel (subscription|account|plan)|close account)\b/i },
@@ -159,14 +192,72 @@ const PURCHASE_NOUN = /\bpurchase\s+(?:types?|history|histories|dates?|year|pric
 const CART_EDIT = /\b(remove|delete)\b[^.<>]{0,30}\b(from|in)\s+(?:the |your |my )?(cart|basket|bag|trolley)\b|\b(decrease|reduce|lower)\s+(?:the\s+|item\s+)?quantity\b/i;
 
 /**
+ * A cart page, or a control inside a cart (its address, the groups the agent passes as `within`, or the title and
+ * heading it passes as `page`: "Your basket", "Cart items"): a bare "Remove" or "Delete" there takes an item out (29 Nov, a live run: "replace the olive
+ * oil with sunflower oil, keep the rest" asked to confirm the basket's "Remove").
+ */
+const CART_PLACE = /\b(?:cart|basket|bag|trolley|shopping list)s?\b/i;
+
+/**
+ * One fewer of an item: a quantity stepper's minus ("−", "One less Olive Oil", "Decrease quantity"). Never a step to
+ * approve, but a cart edit the person's words are checked against (precommit.ts: never one of what they asked to keep).
+ */
+const DECREMENT = /^\s*[−–-]\s*$|\b(?:one|1) less\b|\bdecrease\b|\breduce (?:the )?(?:quantity|qty|count)\b|\bminus one\b/i;
+
+/**
  * A control that sends the person a sign-in code or link ("Send One Time Password", "Get OTP", "Resend code", "Email me
  * a login link"): it signs in, it sends nothing on their behalf. 24 Nov, a food-delivery site: the person had
  * just given their phone number for a code, and "Send One Time Password" asked them to confirm a send.
  */
 const SENDS_CODE = /\b(?:send|resend|get|request|email|text)\s+(?:me\s+)?(?:an?\s+|the\s+|my\s+)?(?:new\s+)?(?:one[- ]time\s+(?:password|passcode|code|pin)|otp|verification\s+code|login\s+(?:code|link)|sign[- ]?in\s+(?:code|link)|magic\s+link|security\s+code|code)\b/i;
 
-/** A control that takes a filter off — "Remove filter", "Clear all filters", "Reset sort". */
-const CLEARS_FILTER = /\b(remove|clear|reset|undo)\s+(?:(?:all|any|the|applied|active|selected)\s+)*(filters?|facets?|sorts?|sorting|refinements?|selections?|criteria)\b/i;
+/**
+ * A control that takes a filter off — "Remove filter", "Clear all filters", "Reset sort", a chip's "Remove Brand: Sony
+ * filter" or "Remove filter: under $50" (the filter's own words may hold an amount: it is still a filter).
+ */
+const CLEARS_FILTER =
+  /\b(remove|clear|reset|undo)\s+(?:(?:all|any|the|applied|active|selected)\s+)*(filters?|facets?|sorts?|sorting|refinements?|selections?|criteria)\b|\b(remove|clear|delete|reset)\b[^.;<>]{0,40}\b(filters?|facets?|refinements?)\b|\b(filters?|facets?|refinements?)\s*:?[^.;<>]{0,40}\b(remove|clear|reset)\b/i;
+
+/** What a removal in a cart may still name beyond an item: an account's own things (a saved card, an address), never a cart edit. */
+const ACCOUNT_THING = /\b(?:account|payment method|card|address|profile|saved|wishlist|subscription|membership|order history)\b/i;
+
+/** The path of an address, "" when it cannot be read. */
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+}
+
+/** A group of filters a removal sits in ("Applied filters", "Active refinements", "Selected facets"): its × takes one off. */
+const FILTER_GROUP = /\b(filters?|facets?|refinements?|refine (?:by|results)|narrow (?:by|results))\b/i;
+
+/**
+ * What a control says to a person, for the step words: its visible text and accessible name (aria-label, title, alt, a
+ * submit input's value, a field's label or placeholder), and for Enter the labels of the form's submit buttons. Never
+ * its href, class, id, data attributes or a form's address: a link to /post/123 or /checkout/cart is no send or pay
+ * step (29 Nov review: the regex read the whole serialised line). An element with no words at all is read by how the
+ * page names it in code (id, name, test id), so an icon-only "send" button still counts.
+ */
+export function gateLabel(text: string): string {
+  const parts = text.split(/;\s+(?=submits |activates the focused )/);
+  const out: string[] = [];
+  const head = parts[0] ?? "";
+  if (/<[a-z][\w-]*[\s>/]/i.test(head)) {
+    const { names, tag, attrs, inner } = targetPartsFull(head);
+    // A button's value attribute is no label of its own (only a submit input shows it).
+    const label = [inner, attrs.get("aria-label"), attrs.get("title"), attrs.get("alt"), tag === "input" ? attrs.get("value") : "", attrs.get("label"), attrs.get("placeholder")].filter(Boolean).join(" ").trim();
+    out.push(label || names);
+  } else out.push(head.replace(/^\[[^\]]*\]\s*/, ""));
+  for (const p of parts.slice(1)) {
+    const form = /^submits a form:\s*(.*?)(?:\s+->\s+\S[\s\S]*)?$/.exec(p);
+    if (form) out.push(form[1]!.replace(/\(no labelled submit button\)/, ""));
+    const focused = /^activates the focused \w+:\s*"([\s\S]*)"$/.exec(p);
+    if (focused) out.push(focused[1]!);
+  }
+  return out.map((s) => s.trim()).filter(Boolean).join("; ");
+}
 
 /**
  * Steps whose wording names them beyond doubt. The filter carve-out exists for wording that is
@@ -174,7 +265,7 @@ const CLEARS_FILTER = /\b(remove|clear|reset|undo)\s+(?:(?:all|any|the|applied|a
  * never excused, whatever the page's markup says about it: "Pay now" carrying `id="pay_now_sortable"`
  * is a payment, and "Delete account" carrying an `aria-label="Clear all filters"` is a deletion.
  */
-const UNAMBIGUOUS_STEP = /\b(buy now|pay now|place (?:the |your |an )?order|check\s?out|confirm (?:order|payment|purchase)|complete (?:order|purchase)|delete (?:account|item|file|everything|all)|erase|destroy|wipe|send (?:message|email|payment)|transfer (?:funds|money)|close account|cancel (?:subscription|account|plan)|unsubscribe)\b/i;
+const UNAMBIGUOUS_STEP = /\b(buy now|pay now|place (?:the |your |an )?order|confirm (?:order|payment|purchase)|complete (?:order|purchase)|delete (?:account|item|file|everything|all)|erase|destroy|wipe|send (?:message|email|payment)|transfer (?:funds|money)|close account|cancel (?:subscription|account|plan)|unsubscribe)\b/i;
 
 /**
  * A serialized target line split into what the control *says* and how the page *names it in code*.
@@ -185,14 +276,22 @@ const UNAMBIGUOUS_STEP = /\b(buy now|pay now|place (?:the |your |an )?order|chec
  * the visible text is not evidence of anything.
  */
 function targetParts(text: string): { says: string; names: string } {
+  const { says, names } = targetPartsFull(text);
+  return { says, names };
+}
+
+function targetPartsFull(text: string): { says: string; names: string; tag: string; attrs: Map<string, string>; inner: string } {
   const attrs = new Map<string, string>();
-  for (const m of text.matchAll(/\s([a-z][a-z0-9-]*)="([^"]*)"/gi)) attrs.set(m[1]!.toLowerCase(), m[2]!);
+  // Only the opening tag's attributes: an attribute-like run in the element's text is its words.
   const open = text.indexOf(">");
+  const opening = open >= 0 ? text.slice(0, open) : text;
+  for (const m of opening.matchAll(/\s([a-z][a-z0-9-]*)="([^"]*)"/gi)) attrs.set(m[1]!.toLowerCase(), m[2]!);
+  const tag = /<([a-z][\w-]*)/i.exec(text)?.[1]?.toLowerCase() ?? "";
   const close = text.lastIndexOf("</");
   const inner = open >= 0 && close > open ? text.slice(open + 1, close) : "";
   const says = [inner, attrs.get("aria-label"), attrs.get("title"), attrs.get("alt"), attrs.get("value"), attrs.get("label"), attrs.get("placeholder")].filter(Boolean).join(" ");
   const names = [attrs.get("id"), attrs.get("name"), attrs.get("data-testid")].filter(Boolean).join(" ");
-  return { says, names };
+  return { says, names, tag, attrs, inner };
 }
 
 export class DefaultPolicy implements ActionPolicy {
@@ -271,7 +370,7 @@ export class DefaultPolicy implements ActionPolicy {
       const patterns: Array<{ kind?: WriteKind; re: RegExp; intl?: boolean }> = this.opts.irreversiblePatterns?.map((re) => ({ kind: undefined, re })) ?? DEFAULT_IRREVERSIBLE;
       for (const p of patterns) {
         if (!p.re.test(says)) continue;
-        if (p.kind === "delete" && CART_EDIT.test(says) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow" };
+        if (p.kind === "delete" && CART_EDIT.test(says) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow", note: "cart edit", cartEdit: true };
         if (p.kind === "send" && SENDS_CODE.test(says) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow" };
         if (!parseMoney(says) && (CLEARS_FILTER.test(says) || (p.kind === "pay" && FILTER_WORDS.test(says))) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow" };
         return this.preApproval({ kind: "confirm", reason: `Target looks irreversible: ${text.slice(0, 160)}`, ...(p.kind ? { write: p.kind } : {}) }, ctx, says);
@@ -286,11 +385,17 @@ export class DefaultPolicy implements ActionPolicy {
       const text = `${ctx.target ?? ""}`;
       // A control that opens a menu, listbox or dialog changes nothing by itself.
       if (OPENS_POPUP.test(text)) return { kind: "allow" };
-      if (this.opts.trial && TRIAL_COMMIT.test(targetParts(text).says)) return { kind: "deny", reason: trialStop(text) };
+      // The step's words are what the control says to a person (and, for Enter, its form's submit buttons): never its
+      // href, class or a form's address (`gateLabel`).
+      const label = gateLabel(text);
+      if (this.opts.trial && TRIAL_COMMIT.test(label)) return { kind: "deny", reason: trialStop(text) };
       const patterns: Array<{ kind?: WriteKind; re: RegExp; intl?: boolean }> = this.opts.irreversiblePatterns?.map((re) => ({ kind: undefined, re })) ?? DEFAULT_IRREVERSIBLE;
+      const { names } = targetParts(text.split(/;\s+(?=submits |activates the focused )/)[0] ?? "");
+      // In a cart (its address, or the groups and heading around the control): a bare removal takes an item out.
+      const inCart = CART_PLACE.test(pathOf(ctx.url)) || CART_PLACE.test(ctx.within ?? "") || CART_PLACE.test(ctx.page ?? "");
       for (const p of patterns) {
-        if (!p.re.test(text)) continue;
-        if (p.intl && p.kind === "delete" && FILTER_INTL.test(targetParts(text).says) && !parseMoney(text)) return { kind: "allow" };
+        if (!p.re.test(label)) continue;
+        if (p.intl && p.kind === "delete" && FILTER_INTL.test(label) && !parseMoney(label)) return { kind: "allow" };
         // A filter or sort control whose wording reads like a step it is not — "Pay" is the salary filter on
         // a job board, "Remove filter" takes a filter off rather than deleting anything — is let through.
         // The evidence has to be the control's own doing: what it says, or the way the page names it in
@@ -299,19 +404,28 @@ export class DefaultPolicy implements ActionPolicy {
         // excuses nothing — and a wording that names the step beyond doubt is never excused at all.
         // Only when the target names no amount either: "Pay $45.00" is a payment wherever it sits.
         // Anything else goes to the pre-approval, which is what bounds the amount.
-        const { says, names } = targetParts(text);
         // "Purchase Type" names a filter: with that noun phrase taken out, nothing else reads as a payment.
-        if (p.kind === "pay" && !parseMoney(text) && !UNAMBIGUOUS_STEP.test(says) && !p.re.test(text.replace(PURCHASE_NOUN, " "))) continue;
-        // Out of a cart, or one fewer: never a payment or a deletion of anything that cannot be added back.
-        if (p.kind === "delete" && (CART_EDIT.test(says) || CART_EDIT.test(text)) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow" };
+        if (p.kind === "pay" && !parseMoney(label) && !UNAMBIGUOUS_STEP.test(label) && !p.re.test(label.replace(PURCHASE_NOUN, " "))) continue;
+        // Out of a cart, or one fewer: never a payment or a deletion of anything that cannot be added back. Whether it
+        // takes out what the person wants kept is checked against their words before it is pressed (precommit.ts).
+        if (p.kind === "delete" && (CART_EDIT.test(label) || (inCart && !ACCOUNT_THING.test(label))) && !UNAMBIGUOUS_STEP.test(label)) return { kind: "allow", note: "cart edit", cartEdit: true };
         // A sign-in code sent to the person: nothing sent on their behalf.
-        if (p.kind === "send" && SENDS_CODE.test(says) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow" };
-        const clearsFilter = CLEARS_FILTER.test(says);
-        const namesFilter = p.kind === "pay" && (FILTER_WORDS.test(says) || FILTER_WORDS.test(names));
-        if (!parseMoney(text) && (clearsFilter || namesFilter) && !UNAMBIGUOUS_STEP.test(says)) return { kind: "allow" };
+        if (p.kind === "send" && SENDS_CODE.test(label) && !UNAMBIGUOUS_STEP.test(label)) return { kind: "allow" };
+        // A filter taken off (its own words say so, or it sits in a group of filters, a chip's ×): an amount in it is
+        // the filter's value. A control merely named like a filter, with an amount, is judged as the step it reads as.
+        const clearsFilter = CLEARS_FILTER.test(label) || (p.kind === "delete" && !!ctx.within && FILTER_GROUP.test(ctx.within));
+        const namesFilter = p.kind === "pay" && !parseMoney(label) && (FILTER_WORDS.test(label) || FILTER_WORDS.test(names));
+        if ((clearsFilter || namesFilter) && !UNAMBIGUOUS_STEP.test(label)) return { kind: "allow" };
         if (this.opts.trial) return { kind: "deny", reason: trialStop(text) };
-        return this.preApproval({ kind: "confirm", reason: `Target looks irreversible: ${text.slice(0, 120)}`, ...(p.kind ? { write: p.kind } : {}) }, ctx, text);
+        const confirm = (): PolicyDecision | Promise<PolicyDecision> => this.preApproval({ kind: "confirm", reason: `Target looks irreversible: ${text.slice(0, 120)}`, ...(p.kind ? { write: p.kind } : {}) }, ctx, label);
+        // A bare subscribe (no other pay word, no amount in its words): a payment only when the page shows an order total.
+        if (p.kind === "pay" && !parseMoney(label) && !p.re.test(label.replace(SUBSCRIBE_WORDS, " "))) {
+          return (async () => ((await ctx.pageTotal?.().catch(() => null)) ? confirm() : { kind: "allow" as const, note: "subscribe with no amount" }))();
+        }
+        return confirm();
       }
+      // One fewer of an item: no step to approve, but checked against what the person wants kept.
+      if (ctx.tool === "click" && DECREMENT.test(label)) return { kind: "allow", note: "cart edit", cartEdit: true };
     }
     return { kind: "allow" };
   }
@@ -339,14 +453,14 @@ export class DefaultPolicy implements ActionPolicy {
       /* no page yet: a host rule cannot hold */
     }
     if (pre.hosts?.length && !pre.hosts.some((g) => globHost(g, host))) return { ...d, reason: `${d.reason} (the pre-approval does not cover ${host || "this page"})` };
-    if ((d.write !== "pay" && d.write !== "transfer") || pre.maxAmount === undefined) return { kind: "allow", note: `pre-approved ${d.write}` };
+    if ((d.write !== "pay" && d.write !== "transfer") || pre.maxAmount === undefined) return { kind: "allow", note: `pre-approved ${d.write}`, write: d.write };
     const limit = pre.maxAmount;
     const cur = pre.currency?.toUpperCase();
     const judge = (m: Money | null): PolicyDecision => {
       if (!m) return { ...d, reason: `${d.reason} (the amount could not be read to check the pre-approved limit)` };
       if (cur && m.currency && m.currency !== cur) return { ...d, reason: `${d.reason} (amount ${m.text} is not in ${cur})` };
       if (m.value > limit) return { ...d, reason: `${d.reason} (amount ${m.text} is over the pre-approved ${limit}${cur ? ` ${cur}` : ""})` };
-      return { kind: "allow", note: `pre-approved ${d.write}: ${m.text} within ${limit}${cur ? ` ${cur}` : ""}` };
+      return { kind: "allow", note: `pre-approved ${d.write}: ${m.text} within ${limit}${cur ? ` ${cur}` : ""}`, write: d.write };
     };
     const inTarget = parseMoney(text);
     if (inTarget) return judge(inTarget);
@@ -514,6 +628,9 @@ export function namedFor(newest: string, carried = ""): string[] {
   if (own.length || asksForWrite(newest)) return own;
   if (!carried.trim()) return [];
   if (SCOPE_ONLY.test(newest)) return namedObject(carried);
+  // "Continue the task from where you left off", "try again", "go ahead": the request goes on, named as it was (19 Nov:
+  // each word of "Continue the task from where you left off" had become a name the pay step's page had to show).
+  if (CONTINUES.test(newest) && objectWords(newest).length <= NAME_WORDS + 2) return namedObject(carried);
   // A correction names a thing in a few words ("lvp", "the LVP one", "no, rmz"). A longer message that asks for no step
   // is new instructions, not a name: every new word of "Finish the remaining gaps, be efficient with steps…" became the
   // name the pay step had to show (23 Nov, five follow-ups of a flight search that books nothing).
@@ -525,11 +642,14 @@ export function namedFor(newest: string, carried = ""): string[] {
 /** At most this many distinctive words in a correction that only names a thing. */
 const NAME_WORDS = 6;
 
+/** A message that only carries the request on: continue, resume, retry, go on, go ahead, yes, do it. */
+const CONTINUES = /^\W*(?:(?:ok(?:ay)?|yes|yeah|please|pls|now|so)[\s,!.]+)*(?:continue|carry on|go on|keep going|resume|proceed|retry|try (?:it )?again|finish(?: it| this| the task| up)?|do it|go ahead|pick (?:it|this) up)\b/i;
+
 /** Words of a correction that are no name: what it says about the earlier turn ("no", "wrong", "checking"). */
 const STOP_WORDS = /^(?:no|nope|yes|ok|okay|wrong|not|instead|actually|rather|correct|checking|chekcing|check|looking|searching|showing|you|are|were|did|do|done|said|meant|mean|want|wanted|need|like|go|ahead|proceed|try|that|right|one|other|new|old|first|second|last|from|there|here|go|with|and|or|but|so|then|still|yet|already)$/i;
 
 /** A control whose words complete something: what a trial run stops before. */
-const TRIAL_COMMIT = /\b(confirm|complete|place|submit|finish|finali[sz]e|pay|purchase|buy now|check ?out|proceed to (pay|payment|checkout)|send|post|publish|delete|book now|reserve now|cancel (my |the )?(subscription|membership|account|order|booking|plan))\b/i;
+const TRIAL_COMMIT = /\b(confirm|complete|place|submit|finish|finali[sz]e|pay|purchase|buy now|proceed to (pay|payment)|send|post|publish|delete|book now|reserve now|cancel (my |the )?(subscription|membership|account|order|booking|plan))\b/i;
 
 /** Why a trial run refuses a step, as the run reads it: stop here and report. */
 function trialStop(text: string): string {

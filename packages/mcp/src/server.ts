@@ -247,7 +247,7 @@ export function failedRead(out: CallToolResult, head = "NOT READ: "): CallToolRe
   for (const c of out.content) {
     if (c.type !== "text") return out;
     const lines = c.text.split("\n");
-    const start = lines.findIndex((l) => l.trim() === "EVIDENCE:");
+    const start = lines.findIndex((l) => /^EVIDENCE:/.test(l.trim()));
     if (start >= 0) {
       let end = lines.findIndex((l, i) => i > start && /^\(No page snapshot/.test(l.trim()));
       if (end < 0) end = lines.findIndex((l, i) => i > start && l.trim() === "");
@@ -778,7 +778,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
    */
   const withPageStart = async (out: CallToolResult, extra: Extra): Promise<CallToolResult> => {
     const first = out.content[0];
-    if (out.isError || first?.type !== "text" || !/^- navigated: /m.test(first.text)) return out;
+    if (out.isError || first?.type !== "text" || !/^(?:- navigated: |EVIDENCE: navigated to )/m.test(first.text)) return out;
     const read = await direct(extra, "get_text", { max_chars: NAV_TEXT_CHARS, structured: true, main_first: true }, false);
     const readText = !read.isError && read.content.length === 1 && read.content[0]?.type === "text" ? read.content[0].text : "";
     if (!/^(PAGE TEXT|PDF TEXT) \(/.test(readText)) return out;
