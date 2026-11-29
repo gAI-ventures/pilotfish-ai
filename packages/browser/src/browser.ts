@@ -9,6 +9,7 @@ import type { Connection, CDPSession, Protocol } from "@pilotfish/cdp";
 import { Page, addWorkerInitializer, initWorkerSession } from "./page.js";
 import type { LaunchOptions, LaunchedProcess } from "./launcher.js";
 import { CHROME_SERVICE_HOSTS } from "./network.js";
+import { stockIntlLocale } from "./chrome-locale.js";
 
 /** Whether a page's traffic to a host takes a paid route (Browser.route; an extension's routing answers it). */
 export interface RouteOracle {
@@ -168,7 +169,8 @@ export class Browser {
    */
   private async applyClock(s: CDPSession): Promise<void> {
     const timezoneId = this.options.timezoneId;
-    const locale = this.options.locale;
+    // Chrome's own default Intl locale for it (its interface language, "en-IN" → "en-GB"), as navigator.language is.
+    const locale = this.options.locale ? stockIntlLocale(this.options.locale) : undefined;
     const bounded = { timeoutMs: 5_000 };
     await Promise.all([
       timezoneId ? s.send("Emulation.setTimezoneOverride", { timezoneId }, bounded).catch(() => undefined) : undefined,

@@ -15,6 +15,7 @@ export type { InputPhase, NavigateResult, WorkerInitializer, DocumentLoad } from
 export { NetworkTracker, waitForNetworkIdle, isNoiseRequest, isAdFrameUrl, isMainDocument, siteOf, publicSiteOf, PROXY_ERROR_HEADER } from "./network.js";
 export type { NetworkStats, WriteRequest, RequestInfo, RequestFilter } from "./network.js";
 export { parseShortcut, describeKey } from "./keys.js";
+export { stockLocale, stockLanguages, stockIntlLocale } from "./chrome-locale.js";
 export { CHROME_SERVICE_HOSTS, isNonPublicAddress } from "./network.js";
 export { RequestInterceptor, mergeHeaders } from "./intercept.js";
 export { blockPageWrites } from "./write-guard.js";

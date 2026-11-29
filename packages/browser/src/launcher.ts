@@ -28,6 +28,7 @@ import type { Readable, Writable } from "node:stream";
 import { Connection, PipeTransport, WebSocketTransport, type ConnectionOptions } from "@pilotfish/cdp";
 import { Browser, proxyHasCredentials } from "./browser.js";
 import { CHROME_SERVICE_HOSTS } from "./network.js";
+import { stockLanguages } from "./chrome-locale.js";
 import { launchExtension, type LaunchDisplay, type LaunchExtension, type LaunchSpawn, type PreparedLaunch } from "./extensions.js";
 import { MODEL_MANIFEST_OVERRIDE, seedProfile } from "./profile-prefs.js";
 
@@ -295,8 +296,9 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
   if (opts.userAgent) args.push(`--user-agent=${opts.userAgent}`);
   if (opts.proxyServer) args.push(`--proxy-server=${opts.proxyServer}`);
   if (opts.proxyServer) args.push(`--proxy-bypass-list=${[...CHROME_SERVICE_HOSTS, ...(opts.proxyBypass ?? [])].join(";")}`);
-  // --lang alone falls back to a UI locale Chrome ships (en-IN became en-GB); --accept-lang sets
-  // navigator.languages and the Accept-Language header to the exact locale. An extension may give the browser a
+  // --lang alone falls back to a UI locale Chrome ships (en-IN became en-GB), and on Linux Chrome takes its UI
+  // language from the environment instead; --accept-lang sets navigator.languages and the Accept-Language header on
+  // every OS, to the list stock Chrome makes for that locale (acceptLanguage). An extension may give the browser a
   // language list of its own (LaunchSpawn.languages).
   if (opts.locale) args.push(`--lang=${opts.locale}`);
   const languages = extra.languages ?? (opts.locale ? acceptLanguage(opts.locale) : undefined);
@@ -396,10 +398,9 @@ export function wireText(m: string): string {
   }
 }
 
-/** "en-IN" → "en-IN,en"; "en" → "en". */
+/** The --accept-lang list for a locale: stock Chrome's own for it (chrome-locale.ts), "en-IN" → "en-GB,en-US,en". */
 export function acceptLanguage(locale: string): string {
-  const base = locale.split("-")[0]!;
-  return base && base !== locale ? `${locale},${base}` : locale;
+  return stockLanguages(locale).join(",");
 }
 
 export interface LaunchedProcess {

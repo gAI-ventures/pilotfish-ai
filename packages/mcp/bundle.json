@@ -28,6 +28,7 @@
     "agent/src/tools.ts",
     "agent/src/usage.ts",
     "browser/src/browser.ts",
+    "browser/src/chrome-locale.ts",
     "browser/src/extensions.ts",
     "browser/src/input-driver.ts",
     "browser/src/intercept.ts",
