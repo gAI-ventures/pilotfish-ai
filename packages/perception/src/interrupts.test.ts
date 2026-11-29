@@ -79,6 +79,21 @@ describe("tier A: main response", () => {
     expect(classify({ response: { url: "https://a.example/", status: 403, headers: {} }, cookies: ["_px3"], snapshot: cf })).toMatchObject({ category: "hard_block", vendor: "cloudflare" });
   });
 
+  it("small block pages read as blocks: a rate limit whatever its words, a network-security block, a /blocked address", () => {
+    const small = (url: string, title: string, text: string) => S(url, [E("h1", {}, [title]), E("p", {}, [text])], { title });
+    const at = (url: string, status: number | undefined, title: string, text: string) =>
+      classify({ ...(status ? { response: { url, status, headers: {} } } : {}), snapshot: small(url, title, text) });
+    expect(at("https://news.example/item", 503, "Sorry.", "We're not able to serve your requests this quickly.")).toMatchObject({ category: "hard_block", blocking: true });
+    expect(at("https://news.example/item", 429, "Hold on", "Please wait a moment.")).toMatchObject({ category: "hard_block", blocking: true });
+    // Read as a rate limit, so the agent waits it out before the ladder.
+    expect(at("https://news.example/item", 429, "Hold on", "Please wait a moment.")?.signals.join(" ")).toMatch(/rate limit/i);
+    expect(at("https://news.example/item", 503, "Sorry.", "We're not able to serve your requests this quickly.")?.signals.join(" ")).toMatch(/rate limit/i);
+    expect(at("https://forum.example/r/x", 403, "Blocked", "You've been blocked by network security. To continue, log in or use your developer token.")).toMatchObject({ category: "hard_block", blocking: true });
+    expect(at("https://shop.example/blocked?url=L3Byb2R1Y3Q", 200, "Robot or human?", "Activate and hold the button to confirm that you're human.")?.category).toMatch(/hard_block|captcha|bot_challenge/);
+    // An ordinary small 403 page that says nothing of blocking or rate stays unclassified by these rules.
+    expect(at("https://docs.example/private", 403, "Sign in to view", "This document is shared with your team only.")?.category ?? "none").not.toBe("hard_block");
+  });
+
   it("Kasada 429 + x-kpsdk-* is an auto-resolvable bot challenge", () => {
     expect(classify({ response: { url: "https://a.example/", status: 429, headers: { "x-kpsdk-ct": "0abc" } } })).toMatchObject({ category: "bot_challenge", vendor: "kasada", autoResolvable: true });
     expect(classify({ response: { url: "https://a.example/", status: 200, headers: { "x-kpsdk-ct": "0abc" } } }).category).toBe("none");
@@ -679,5 +694,50 @@ describe("isResolved", () => {
     const a = { response: { url: "https://a.example/", status: 401, headers: { "www-authenticate": "Basic" } } };
     expect(isResolved("http_auth", a, a)).toBe(false);
     expect(isResolved("http_auth", a, { response: { url: "https://a.example/", status: 200, headers: {} } })).toBe(true);
+  });
+});
+
+describe("checks drawn in a page's own markup (29 Nov)", () => {
+  const oneButton = (s: string[]) => s.some((x) => x.startsWith("one-button robot check"));
+  const btn = (label: string) => E("button", { type: "submit" }, [label], { role: "button", rect: { x: 500, y: 300, width: 180, height: 36 } });
+
+  it("a robot check whose only control is a button that goes on is a bot check the built-in presses", () => {
+    // Its address names a check; the form posts to it (the button-only variant of a retailer's robot page).
+    const u = "https://shop.test/errors/validateCaptcha";
+    const page = S(u, [E("h4", {}, ["Click the button below to continue shopping"]), E("form", { action: "/errors/validateCaptcha" }, [btn("Continue shopping")]), E("a", { href: "/conditions" }, ["Conditions of Use"]), E("a", { href: "/privacy" }, ["Privacy Notice"])]);
+    const r = classify({ url: u, snapshot: page });
+    expect(r).toMatchObject({ category: "bot_challenge", blocking: true, needs: "solve_in_live_view" });
+    expect(r.signals[0]).toBe('one-button robot check: "Continue shopping"');
+    // Its words say so ("unusual activity"), or its label ("I'm not a robot"), or the edge refused the page (503).
+    const words = S("https://shop.test/check", [E("p", {}, ["Our systems noticed unusual activity from your network."]), btn("Continue")]);
+    expect(classify({ url: "https://shop.test/check", snapshot: words })).toMatchObject({ category: "bot_challenge" });
+    const label = S("https://shop.test/a", [E("p", {}, ["Before you go on."]), btn("I'm not a robot")]);
+    expect(oneButton(classify({ url: "https://shop.test/a", snapshot: label }).signals)).toBe(true);
+    const edge = S("https://shop.test/b", [E("p", {}, ["One moment."]), btn("Continue")]);
+    expect(oneButton(classify({ url: "https://shop.test/b", snapshot: edge, response: { url: "https://shop.test/b", status: 503, headers: {} } }).signals)).toBe(true);
+  });
+
+  it("a lone Continue that is no check, or a check page with more than one control, is not one", () => {
+    // Nothing says it is a check: a missing page, an empty cart.
+    for (const words of ["Page not found", "Your cart is empty"]) {
+      const p = S("https://shop.test/cart", [E("h1", {}, [words]), btn("Continue shopping")]);
+      expect(classify({ url: "https://shop.test/cart", snapshot: p }).category).toBe("none");
+    }
+    // A field on it, or a second button: not a one-button check (other rules read it).
+    const field = S("https://shop.test/check", [E("p", {}, ["Unusual activity from your network."]), E("input", { name: "q", type: "text" }), btn("Continue")]);
+    expect(oneButton(classify({ url: "https://shop.test/check", snapshot: field }).signals)).toBe(false);
+    const two = S("https://shop.test/check", [E("p", {}, ["Unusual activity from your network."]), btn("Continue"), E("button", {}, ["Go back"], { rect: { x: 700, y: 300, width: 120, height: 36 } })]);
+    expect(oneButton(classify({ url: "https://shop.test/check", snapshot: two }).signals)).toBe(false);
+  });
+
+  it("a text CAPTCHA in any form: by its words, or by a picture and a field both named for one", () => {
+    const pic = (src: string) => E("img", { src }, [], { rect: { x: 400, y: 200, width: 200, height: 70 } });
+    const words = S("https://shop.test/verify", [E("p", {}, ["Enter the letters shown in the picture"]), pic("/img/a8f3.png"), E("input", { name: "answer", type: "text" }), btn("Submit")]);
+    expect(classify({ url: "https://shop.test/verify", snapshot: words })).toMatchObject({ category: "captcha", blocking: true, signals: expect.arrayContaining(["text CAPTCHA (type the characters shown in a picture)"]) });
+    const named = S("https://shop.test/contact", [E("h1", {}, ["Contact us"]), E("input", { name: "email", type: "email" }), pic("/img/captcha.php?id=3"), E("input", { name: "captcha_code", type: "text" }), btn("Send")]);
+    expect(classify({ url: "https://shop.test/contact", snapshot: named })).toMatchObject({ category: "captcha", signals: ["text CAPTCHA: a picture and a field named captcha"] });
+    // A sign-in form with a logo: no CAPTCHA.
+    const login = S("https://shop.test/login", [pic("/img/logo.png"), E("input", { name: "username", type: "text" }), E("input", { name: "password", type: "password" }), btn("Sign in")]);
+    expect(classify({ url: "https://shop.test/login", snapshot: login }).category).toBe("login");
   });
 });

@@ -145,8 +145,12 @@ export interface ChallengeSolveRequest {
   signal?: AbortSignal;
 }
 
-/** solved: a token/cookie was applied and the page should clear; unsolved: tried and failed; skip: not attempted. */
-export type ChallengeSolveOutcome = "solved" | "unsolved" | "skip";
+/**
+ * solved: a token/cookie was applied (or a puzzle answered in the page) and the page should clear; unsolved: tried and
+ * failed; skip: not attempted; filled: a puzzle's answer is in its field and its form has other fields still empty, for
+ * the model to fill and send.
+ */
+export type ChallengeSolveOutcome = "solved" | "unsolved" | "skip" | "filled";
 
 /** A solve whose answer is not in the page yet: `apply` puts it in (a token, or a cookie and a reload); `drop` leaves it unused. */
 export interface PreparedSolve {
@@ -306,11 +310,24 @@ export function retryAfterMs(input: InterruptInput | null | undefined, now = Dat
 }
 
 /** Human-readable reason for a request. */
+/** Vendors whose check is a hold, a click or a wall that waits, not a puzzle to solve by hand. */
+const NOT_PUZZLE = /^(human|cloudflare|datadome|akamai|kasada|imperva|vercel)$/;
+
+/**
+ * A CAPTCHA the person solves by hand in seconds (a picture puzzle, a grid, characters to type), as opposed to a
+ * hold, a checkbox wall or a page that clears by itself: what the person is asked to do is said as that, never as a
+ * sign-in (29 Nov review: a sign-in's puzzle was handed over as part of signing in).
+ */
+export function isPuzzle(i: Pick<Interruption, "category" | "vendor" | "autoResolvable">): boolean {
+  return i.category === "captcha" && !i.autoResolvable && !NOT_PUZZLE.test(i.vendor ?? "");
+}
+
 export function describeInterruption(i: Interruption, host: string): string {
   const who = i.vendor ? ` (${i.vendor})` : "";
   switch (i.category) {
     case "captcha":
     case "bot_challenge":
+      if (isPuzzle(i)) return `${host} shows a puzzle to prove you're not a robot (a CAPTCHA${i.vendor ? `, ${i.vendor}` : ""}). It takes a few seconds: please solve it in the live view; the run continues by itself once it is passed.`;
       return `${host} shows a CAPTCHA / bot check${who}. Please solve it in the live view; the run continues by itself once it is passed.`;
     case "login":
       return `${host} asks to sign in${who}. Please sign in in the live view (the agent has no credentials for it). Once you are in, the signed-in session is reused on later runs of this site (save the login in Sites & logins to keep it for new sessions).`;

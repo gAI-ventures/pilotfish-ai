@@ -355,6 +355,9 @@ export const CHALLENGE_RULES: TextRule[] = [
   { category: "captcha", vendor: "human", signal: "PerimeterX/HUMAN \"Press & Hold\"", all: [/press (&|and) hold/, /human|robot|confirm/], sparse: true },
   { category: "captcha", vendor: "google", signal: "Google \"unusual traffic\" CAPTCHA", all: [/our systems have detected unusual traffic/] },
   { category: "captcha", vendor: "amazon", signal: "Amazon character CAPTCHA", all: [/(enter|type) the characters you see/, /robot|characters/] },
+  // A text CAPTCHA in any site's form in other words ("Enter the letters shown in the picture", "Type the text you see
+  // below"): its picture is read for the solver's image-to-text task (page-checks.ts).
+  { category: "captcha", signal: "text CAPTCHA (type the characters shown in a picture)", all: [/\b(type|enter) the (characters|letters|text|words?|symbols)( exactly)? (you see|shown|displayed|as shown)\b/] },
   { category: "captcha", vendor: "aws-waf", signal: "AWS WAF \"Let's confirm you are human\"", all: [/let'?s confirm you are human/] },
   { category: "bot_challenge", vendor: "cloudflare", signal: "Cloudflare challenge interstitial text", all: [/checking (your browser|if the site connection is secure)|verify(ing)? you are human by completing|needs to review the security of your connection|performing security verification|enable javascript and cookies to continue|ddos protection by cloudflare/], title: /^just a moment|^attention required|^one more step/i, sparse: true, autoResolvable: true },
   { category: "bot_challenge", signal: "generic \"checking your browser\" interstitial", all: [/checking your browser|please wait while we (verify|check)|browser check|verifying (that )?you are (a )?human|verify(ing)? you are human|verifying your (device|browser)/], sparse: true, autoResolvable: true },
@@ -449,6 +452,8 @@ interface View {
   geetest?: InterruptNode;
   amazonCaptchaForm: boolean;
   cfChallengeMarkup: boolean;
+  /** A visible picture named for a CAPTCHA (src, alt, id, class) and a visible text field named for one. */
+  captchaForm: boolean;
   /** Text nodes outside links and buttons (see proseOf), built on first use. */
   _prose?: { nodes: InterruptNode[]; lower: string };
 }
@@ -750,6 +755,7 @@ function buildView(m: Model, frameIds: Iterable<string>): View {
   let geetest: InterruptNode | undefined;
   let amazonCaptchaForm = false;
   let cfChallengeMarkup = false;
+  let captchaPicture = false;
   for (const fid of frameIds) {
     for (const n of m.nodesByFrame.get(fid) ?? []) {
       if (isTextNode(n)) {
@@ -776,6 +782,7 @@ function buildView(m: Model, frameIds: Iterable<string>): View {
       }
       const cls = n.attrs["class"];
       if (!geetest && cls !== undefined && cls.includes("geetest_") && /\bgeetest_(box_wrap|box|panel|popup_wrap|fullpage_click)\b/.test(cls) && shownEl(n, m.scrollY) && area(n.rect) >= 150 * 150) geetest = n;
+      if (!captchaPicture && (n.tag === "img" || n.tag === "canvas") && shownEl(n, m.scrollY) && /captcha/i.test(`${n.attrs["src"] ?? ""} ${n.attrs["alt"] ?? ""} ${n.attrs["id"] ?? ""} ${cls ?? ""}`) && !/recaptcha|hcaptcha/i.test(n.attrs["src"] ?? "")) captchaPicture = true;
       elements.push(n);
       if (isInteractive(n) && inViewport(n, m.vw, m.vh)) interactiveVp++;
       if (/^h[1-3]$/.test(n.tag) || n.role === "heading" || n.attrs["role"] === "heading") {
@@ -807,7 +814,8 @@ function buildView(m: Model, frameIds: Iterable<string>): View {
     }
   }
   const text = norm(texts.join(" "));
-  return { text, lower: text.toLowerCase(), textNodes, headings, inputs, interactiveVp, elements, hasCardFields, px, geetest, amazonCaptchaForm, cfChallengeMarkup };
+  const captchaForm = captchaPicture && inputs.some((i) => /\bcaptcha\b/.test(i.tokens));
+  return { text, lower: text.toLowerCase(), textNodes, headings, inputs, interactiveVp, elements, hasCardFields, px, geetest, amazonCaptchaForm, cfChallengeMarkup, captchaForm };
 }
 
 function pageView(m: Model): View {
@@ -1155,6 +1163,44 @@ function inPageWidget(px: InterruptNode, m: Model): Pick<Hit, "inPage" | "rect" 
   return { inPage: true, rect: { ...px.rect! }, ...widget };
 }
 
+/** The label of a robot check's only button ("Continue shopping", "I'm not a robot" as a plain button), whole (the built-in's ROBOT_BUTTON, browser/hosted/page-checks.ts: kept the same). */
+export const ROBOT_BUTTON_LABEL = /^(continue( shopping| browsing| to (the )?(site|page|website))?|i'?m not a robot|i am not a robot|i'?m not a bot|i am not a bot|i'?m (a )?human|i am (a )?human|verify( (that )?(i'?m|i am|you are) (a )?human)?|confirm (that )?(i'?m|i am|you are) (a )?human|(press|click)( here)? to continue|proceed|try again)$/i;
+/** Words that make a small page a robot check. */
+const ROBOT_WORDS = /\b(robots?|not a bot|automated (access|traffic|queries|requests|programs?)|unusual (activity|traffic)|are you (a )?human|human verification|captcha)\b/;
+/** An address that names a robot check. */
+const ROBOT_URL = /\/(errors\/)?validatecaptcha|\/(captcha|challenge|sorry|blocked|bot[-_]?check|robot[-_]?check|security[-_]?check|are[-_]?you[-_]?(a[-_]?)?human)(\/|$)/i;
+
+/** A control that is pressed: a button, a submit or button input, role=button, or a link drawn as a button. */
+function presser(n: InterruptNode): boolean {
+  if (n.tag === "button" || n.role === "button" || n.attrs["role"] === "button") return true;
+  if (n.tag === "input") return /^(submit|button|image)$/i.test(n.attrs["type"] ?? "");
+  return n.tag === "a" && /(^|[\s_-])(btn|button)([\s_-]|$)/i.test(n.attrs["class"] ?? "");
+}
+
+/**
+ * A robot check whose only control is a button that goes on (29 Nov: a retailer's robot page drew a "Continue shopping"
+ * button and nothing else, no puzzle): a small page with no field and no widget frame, one button (wrappers of it
+ * counted once) whose whole label is such a word, and something saying it is a check: the page's words, its title, an
+ * address naming one, the label itself, or an edge's refusal (403, 405, 429, 503, a WAF's or Cloudflare's header). A
+ * "page not found" or empty-cart page with a lone "Continue shopping" has none of those and is never this. The built-in
+ * rung presses it like a person (page-checks.ts).
+ */
+function robotButtonCheck(m: Model, v: View): Hit | null {
+  if (v.lower.length > 1200 || v.inputs.length) return null;
+  if (m.frames.some((f) => !f.isMain && f.shown && f.rect && f.rect.width >= 60 && f.rect.height >= 40)) return null;
+  const all = v.elements.filter((n) => presser(n) && shownEl(n, m.scrollY));
+  // The innermost of nested pressers (a role=button wrapper around a <button>) is the one.
+  const inner = all.filter((p) => !all.some((q) => q !== p && ancestors(q, 12).includes(p)));
+  if (inner.length !== 1) return null;
+  const b = inner[0]!;
+  const label = norm(textOfNode(b, 80) || b.attrs["value"] || b.attrs["aria-label"] || b.name || "");
+  if (!ROBOT_BUTTON_LABEL.test(label)) return null;
+  const said = ROBOT_WORDS.test(v.lower) || ROBOT_WORDS.test(m.title.toLowerCase()) || /robot|human|\bbot\b/i.test(label);
+  const refused = (m.status !== undefined && [403, 405, 429, 503].includes(m.status)) || !!m.headers["x-amzn-waf-action"] || !!m.headers["cf-mitigated"];
+  if (!said && !refused && !ROBOT_URL.test(urlPathQuery(m))) return null;
+  return { category: "bot_challenge", blocking: true, signals: [`one-button robot check: "${label.slice(0, 40)}"`] };
+}
+
 /** Hard-block text, then challenge text (a solvable widget elsewhere already won in tier B). */
 function detectBlockText(m: Model, v: View): Hit | null {
   const hard = matchRules(m, v, HARD_BLOCK_RULES);
@@ -1171,7 +1217,12 @@ function detectBlockText(m: Model, v: View): Hit | null {
   // is not blocking; `inPage` still hands it to the runtime's ladder rather than leaving it to the model.
   if (px && shownEl(px, m.scrollY)) return { category: "captcha", vendor: "human", blocking: isGate(m) || sparse(m, v), signals: ["visible #px-captcha (Press & Hold)"], ...inPageWidget(px, m) };
   if (v.geetest) return { category: "captcha", vendor: "geetest", blocking: true, signals: ["visible GeeTest challenge panel"] };
+  const button = robotButtonCheck(m, v);
+  if (button) return button;
   if (v.amazonCaptchaForm) return { category: "captcha", vendor: "amazon", blocking: true, signals: ["form action /errors/validateCaptcha"] };
+  // A picture and a text field both named for a CAPTCHA (its src, id or class; the field's name, id or placeholder): a
+  // text CAPTCHA in any form, whatever its words.
+  if (v.captchaForm) return { category: "captcha", blocking: true, signals: ["text CAPTCHA: a picture and a field named captcha"] };
   const ch = matchRules(m, v, CHALLENGE_RULES);
   if (ch) {
     if (ch.vendor === "cloudflare" || (ch.category === "bot_challenge" && cfChallengePage(m))) {
@@ -1563,11 +1614,18 @@ function genericBlock(m: Model, v: View): Hit | null {
   if (geo) return geo;
   if (!sparse(m, v)) return null;
   const st = m.status;
-  const phrase = /\b(access (is )?denied|forbidden|you have been blocked|your (ip|ip address|request|access) (has been|was|is) (blocked|denied)|blocked by (the )?(website|site|security|firewall))\b/;
+  const phrase = /\b(access (is )?denied|forbidden|you('ve| have) been blocked|your (ip|ip address|request|access) (has been|was|is) (blocked|denied)|blocked by (the )?(website|site|network security|security|firewall)|request (was |has been )?blocked)\b/;
   const head = `${m.title} ${v.headings.join(" ")}`.toLowerCase();
   if (st && [403, 451].includes(st) && phrase.test(v.lower)) return { category: "hard_block", blocking: true, signals: [`${st} + "${phrase.exec(v.lower)![0]}" on a small page`] };
-  if (st === 429 && /too many requests|rate limit/.test(v.lower)) return { category: "hard_block", blocking: true, signals: ["429 rate limited"] };
-  if (!st && /\b(access denied|you have been blocked)\b/.test(head)) return { category: "hard_block", blocking: true, signals: [`title/heading "${head.slice(0, 60)}"`] };
+  // A rate limit on a small page, whatever its words (29 Nov review: a news site's "not able to serve your requests this
+  // quickly" and others were read as an ordinary page, and the run gave up instead of waiting or moving).
+  const slow = /\b(too many requests|rate limit(ed)?|(serve|handle) your requests? this quickly|requests? (too|so) quickly|slow down)\b/;
+  // Signals say "rate limited": the agent waits a rate limit out first (interventions.ts `rateLimited`) before the ladder.
+  if (st === 429) return { category: "hard_block", blocking: true, signals: [`429 rate limited on a small page${slow.test(v.lower) ? `: "${slow.exec(v.lower)![0]}"` : ""}`] };
+  if (st && [403, 503].includes(st) && slow.test(v.lower)) return { category: "hard_block", blocking: true, signals: [`${st} rate limited: "${slow.exec(v.lower)![0]}" on a small page`] };
+  // A site's own block page, named by its address (a /blocked path) on a small page.
+  if (/^\/(blocked|block|access-denied|denied)(\/|$)/i.test(m.u?.pathname ?? "")) return { category: "hard_block", blocking: true, signals: [`block page address ${m.u?.pathname ?? ""}`] };
+  if (!st && /\b(access denied|you('ve| have) been blocked)\b/.test(head)) return { category: "hard_block", blocking: true, signals: [`title/heading "${head.slice(0, 60)}"`] };
   return null;
 }
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { chromeVersionOf, defaultArgs, findChromium, launch, launchFailureMessage, newestVersionName } from "./launcher.js";
+import { chromeVersionOf, defaultArgs, findChromium, launch, launchFailureMessage, LAUNCH_FLAGS, newestVersionName, switchOf } from "./launcher.js";
 
 describe("which Chrome", () => {
   // A Playwright cache with one Chrome for Testing build, as on a machine that once ran `playwright install`.
@@ -43,6 +43,9 @@ describe("Chrome's own traffic", () => {
     expect(disabled).toEqual(expect.arrayContaining(["AimEnabled", "SafeBrowsingHashPrefixRealTimeLookups", "NetworkTimeServiceQuerying", "OptimizationHints"]));
     // One --disable-features: Chrome keeps only the last one.
     expect(args.filter((a) => a.startsWith("--disable-features="))).toHaveLength(1);
+    // Media routing stays on: disabling it is a known automation tell (a bot detector labelled such a Chrome automation).
+    expect(disabled).not.toContain("MediaRouter");
+    expect(disabled).not.toContain("DialMediaRouteProvider");
     expect(args).toContain(`--optimization-guide-manifest-override=${join("/tmp/p", "pilotfish-model-manifest.json")}`);
   });
 });
@@ -58,9 +61,38 @@ describe("WebMCP", () => {
 });
 
 describe("a headed window", () => {
-  it("has no unsupported-flag bar over its page (--test-type), and a headless browser has no such flag", () => {
-    expect(defaultArgs({ headless: false }, "/tmp/p")).toContain("--test-type");
-    expect(defaultArgs({}, "/tmp/p")).not.toContain("--test-type");
+  it("passes no --test-type (a bot detector reads it as an anti-detect browser, 29 Nov): the startup tab's bar is replaced instead", () => {
+    for (const os of ["linux", "win32", "darwin"] as const) {
+      expect(defaultArgs({ headless: false }, "/tmp/p", {}, os)).not.toContain("--test-type");
+      expect(defaultArgs({}, "/tmp/p", {}, os)).not.toContain("--test-type");
+    }
+    expect(defaultArgs({ headless: false }, "/tmp/p", {}, "linux")).toContain("--enable-unsafe-swiftshader");
+  });
+});
+
+describe("launch flags", () => {
+  it("passes only switches on the allow-list, each with its reason: one added without an entry fails here", () => {
+    const combos = [
+      {},
+      { headless: false },
+      { headless: false, ignoreHTTPSErrors: true, proxyServer: "http://127.0.0.1:9000", locale: "en-IN", userAgent: "Mozilla/5.0 x", webmcp: false },
+      { headless: true, locale: "en-GB", proxyServer: "http://127.0.0.1:9000", proxyBypass: ["intranet.example"] },
+    ];
+    const seen = new Set<string>();
+    for (const os of ["linux", "win32", "darwin"] as const)
+      for (const o of combos)
+        for (const a of defaultArgs(o, "/tmp/p", { disableFeatures: ["X"], hideScrollbars: true, languages: "en-IN,en" }, os)) {
+          const s = switchOf(a);
+          if (s) seen.add(s);
+          else expect(a).toBe("about:blank");
+        }
+    const missing = [...seen].filter((s) => !LAUNCH_FLAGS[s]);
+    expect(missing, "switches with no reason in LAUNCH_FLAGS").toEqual([]);
+    for (const [s, why] of Object.entries(LAUNCH_FLAGS)) expect(why.length, s).toBeGreaterThan(10);
+    // Never Puppeteer's and Playwright's MediaRouter switch-off (a bot detector's automation verdict, 29 Nov).
+    for (const a of defaultArgs({ headless: false }, "/tmp/p", {}, "linux")) expect(a).not.toMatch(/MediaRouter|DialMediaRouteProvider/);
+    // Headless honours it (no unsupported-flag bar over the first page); headed Chrome ignores it.
+    expect(seen.has("--disable-infobars")).toBe(true);
   });
 });
 

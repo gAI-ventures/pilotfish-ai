@@ -70,4 +70,15 @@ describe("hand-off messages for sign-in steps no hosted browser can finish", () 
     expect(describeInterruption(hit("payment_3ds", ["3ds"]), "pay.example.com")).not.toMatch(/app password/);
     expect(describeInterruption(hit("captcha", ["captcha"]), "x.example.com")).not.toMatch(/app password|reused/);
   });
+
+  it("a puzzle is put to the person as a puzzle of a few seconds, never as a sign-in; a hold, a wall or a self-clearing check as before (29 Nov)", () => {
+    for (const vendor of ["aws-waf", "hcaptcha", undefined]) {
+      const m = describeInterruption({ ...hit("captcha", ["generic \"are you a robot\" gate"], vendor), autoResolvable: false }, "shop.test");
+      expect(m).toMatch(/^shop\.test shows a puzzle to prove you're not a robot/);
+      expect(m).toMatch(/a few seconds/);
+      expect(m).not.toMatch(/sign in|signing in/i);
+    }
+    expect(describeInterruption({ ...hit("captcha", ["#px-captcha"], "human"), autoResolvable: false }, "shop.test")).toMatch(/shows a CAPTCHA \/ bot check \(human\)/);
+    expect(describeInterruption({ ...hit("bot_challenge", ["x-amzn-waf-action: challenge"], "aws-waf"), autoResolvable: true }, "shop.test")).toMatch(/shows a CAPTCHA \/ bot check/);
+  });
 });

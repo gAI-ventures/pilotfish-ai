@@ -152,6 +152,32 @@ describe("first-party anti-bot sensors", () => {
   });
 });
 
+describe("fraud and device-intelligence vendors", () => {
+  // EasyPrivacy-style rules that list such vendors whole (29 Nov audit: a risk engine with no device report
+  // scores the session as a bot).
+  const filters = ["||online-metrix.net^", "||fpjs.io^", "||siftscience.com^", "||iesnare.com^$third-party", "||kaptcha.com^", "||big.example^", "||riskified.com^"].join("\n");
+
+  it.each([
+    ["https://h.online-metrix.net/fp/tags.js?org_id=x&session_id=y", "Script"],
+    ["https://api.fpjs.io/agent", "XHR"],
+    ["https://cdn.siftscience.com/s.js", "Script"],
+    ["https://mpsnare.iesnare.com/snare.js", "Script"],
+    ["https://ssl.kaptcha.com/collect/sdk", "Script"],
+    ["https://beacon.riskified.com/?shop=shop.test", "Script"],
+  ])("never blocks %s on a checkout page", async (url, type) => {
+    const e = await AdBlockEngine.create({ filters, cosmetic: false });
+    expect(e.match(url, "https://shop.test/checkout", type).block).toBe(false);
+  });
+
+  it("keeps them out of Tier A while still blocking listed ad hosts", async () => {
+    const e = await AdBlockEngine.create({ filters, cosmetic: false, maxHostPatterns: 10 });
+    expect(e.match("https://big.example/ad.js", "https://shop.test/", "Script").block).toBe(true);
+    const f = fakeFrame("https://shop.test/checkout");
+    await e.initSession(f.frame);
+    expect(f.patterns().block).toEqual(["*://{*.}?big.example:*/*"]);
+  });
+});
+
 describe("cosmetic CSS", () => {
   it("emits one rule per new selector and skips ones already injected", () => {
     const seen = new Set<string>();

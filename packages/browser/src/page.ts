@@ -1742,7 +1742,26 @@ export class Page {
     await flow.settle();
   }
 
+  /**
+   * True while a click or a typed text of this page's is under way: another part of the host that would press
+   * something of its own (the consent engine's banner click) waits for it, so a click never lands in the middle of
+   * typing and takes the field's focus.
+   */
+  get inputBusy(): boolean {
+    return this.inputDepth > 0;
+  }
+  private inputDepth = 0;
+
   async click(frame: FrameSession, backendNodeId: number, opts: { button?: Protocol.Input.MouseButton; clickCount?: number; modifiers?: number } = {}): Promise<{ point: Point; rect: Rect }> {
+    this.inputDepth++;
+    try {
+      return await this.clickNode(frame, backendNodeId, opts);
+    } finally {
+      this.inputDepth--;
+    }
+  }
+
+  private async clickNode(frame: FrameSession, backendNodeId: number, opts: { button?: Protocol.Input.MouseButton; clickCount?: number; modifiers?: number }): Promise<{ point: Point; rect: Rect }> {
     let t = Date.now();
     const wheeled = this.inputPhases.wheel ?? 0;
     let loc: { point: Point; rect: Rect };
@@ -1812,10 +1831,20 @@ export class Page {
    * then Input.insertText (fires input/beforeinput like an IME commit; fast,
    * works in inputs, textareas and contenteditable). `perKey` dispatches a
    * key event per character for widgets that listen to keydown (autocomplete,
-   * masked inputs). With an input driver, text it paces (TypingPace) is typed key by key at its pace; a secret
-   * (`secret`, or any password field) is always inserted in one go.
+   * masked inputs). With an input driver, text it paces (TypingPace) is typed key by key at its pace, a secret
+   * (`secret`, or any password field) too: a password that arrives as one insertText with no key event is what a
+   * keystroke sensor on a login form reads as a bot (29 Nov). Without one (plain input), a secret is inserted in one go.
    */
-  async type(frame: FrameSession, backendNodeId: number, text: string, { clear = true, perKey = false, submit = false, secret = false, keyLast = true }: { clear?: boolean; perKey?: boolean; submit?: boolean; secret?: boolean; keyLast?: boolean } = {}): Promise<void> {
+  async type(frame: FrameSession, backendNodeId: number, text: string, opts: { clear?: boolean; perKey?: boolean; submit?: boolean; secret?: boolean; keyLast?: boolean } = {}): Promise<void> {
+    this.inputDepth++;
+    try {
+      await this.typeInto(frame, backendNodeId, text, opts);
+    } finally {
+      this.inputDepth--;
+    }
+  }
+
+  private async typeInto(frame: FrameSession, backendNodeId: number, text: string, { clear = true, perKey = false, submit = false, secret = false, keyLast = true }: { clear?: boolean; perKey?: boolean; submit?: boolean; secret?: boolean; keyLast?: boolean }): Promise<void> {
     // Date/time/color/range inputs ignore inserted text (their editors are
     // segmented widgets). Set the value through the native setter, which is
     // what frameworks observe, and fire input+change. Throws if the browser
@@ -1872,7 +1901,9 @@ export class Page {
       t = this.spent("clear", t);
     }
     const driver = this.driver;
-    const paced = driver && !secret && valueKind !== "password" ? driver.typing(text) : null;
+    // Secrets as well: the value is the page's once typed whichever way it goes in, and the model never sees it (the
+    // placeholder is resolved at input time); only how it arrives differs, and a person's keys are what a site reads.
+    const paced = driver ? driver.typing(text) : null;
     if (driver && paced) {
       // On the typist's clock (`flow`), not each key's acknowledgement.
       const flow = this.flow();
@@ -1895,8 +1926,9 @@ export class Page {
       // picker that syncs on keyup and wipes the field on blur) saw nothing typed. The last key is what a person's
       // typing ends with. A character no key types (an emoji) is inserted, and a bare Shift press then delivers
       // keydown/keyup without moving the caret or picking a dropdown option.
-      // A secret (a password field, or what the caller says is one: `keyLast` false) is inserted whole, never keyed: no
-      // key event carries any of it. So is a text the input driver chose not to type key by key (a long paste).
+      // Plain input: a secret (a password field, or what the caller says is one: `keyLast` false) is inserted whole,
+      // never keyed: no key event carries any of it. So is a text the input driver chose not to type key by key (over
+      // its length).
       const chars = [...text];
       const last = secret || !keyLast || valueKind === "password" || driver ? "" : chars.pop()!;
       if (chars.length) await this.session.send("Input.insertText", { text: chars.join("") });

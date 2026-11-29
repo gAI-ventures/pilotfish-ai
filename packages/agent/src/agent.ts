@@ -17,7 +17,7 @@ import { BudgetExceededError, defaultClient } from "./budget.js";
 import { clearOldToolResults, estimateTokens } from "./context-edits.js";
 import { modelProvider } from "./model-provider.js";
 import type { DocumentLoad, DownloadEvent, FrameSession, InputPhase, NavigateResult, Page } from "@pilotfish/browser";
-import { ActionError, blockPageWrites, describeToolInput, isAdFrameUrl, NAV_COMMIT_MS, pageToolOutputText, publicSiteOf, siteOf, sleep, type PageTool, type PageToolResult } from "@pilotfish/browser";
+import { ActionError, describeToolInput, isAdFrameUrl, NAV_COMMIT_MS, pageToolOutputText, publicSiteOf, siteOf, sleep, type PageTool, type PageToolResult } from "@pilotfish/browser";
 import { canceledLoad, classifyLoad, LoadAttempts, loadFailureLine, otherSitesNamed, RELOAD_BACKOFF_MS, type LoadFacts, type LoadVerdict } from "./load-health.js";
 import {
   captureSnapshot,
@@ -1787,6 +1787,8 @@ export class Agent {
   private stuckSaid = false;
   /** In-page challenge widgets (site + URL) the ladder already worked on: once each, then the model decides. */
   private readonly inPageTried = new Set<string>();
+  /** Documents (`documentSeq:documentId`) the challenge ladder ran on: clearCheck runs it once on a page, never again. */
+  private readonly ladderedDocs = new Set<string>();
   /** Rate-limit waits per site this run (RATE_WAITS_MS long at most, Retry-After first). */
   private readonly rateWaits = new Map<string, number>();
   /** Those of them the ladder saw go: one drawn on the same page again is put to the model once. */
@@ -1996,6 +1998,43 @@ export class Agent {
   /** Forget a block after the caller has moved away from the page that caused it. */
   clearBlocked(): void {
     this.stopRequest = null;
+  }
+
+  /**
+   * The end check called the run blocked by a check (a CAPTCHA, a puzzle, a robot check) on the page the run ended on:
+   * the challenge ladder runs there once, as for a check the model raises (ask_user kind "check": the rungs when the
+   * page reads as a check, the person last as ever), unless it already ran on that document. "cleared" when the page
+   * is past it afterwards (or the person said so of a check only the end check saw); "open" when it is not, or nobody
+   * could act; "done" when the ladder had already run on this page; "none" with no check to read and nobody to ask.
+   * 29 Nov review: an end check's "BLOCKED — … Solve this puzzle to protect your account" ended a run whose person was
+   * at hand and had never been asked.
+   */
+  async clearCheck(reason: string): Promise<"cleared" | "open" | "done" | "none"> {
+    if (this.opts.signal?.aborted || this.stopRequest) return "open";
+    if (this.ladderedDocs.has(this.docKey())) return "done";
+    const look = async () => {
+      try {
+        return await readPage(this.page, await captureSnapshot(this.page, { viewportBand: 1 }));
+      } catch {
+        return null;
+      }
+    };
+    const read = await look();
+    const seen = !!read && read.state === "known" && isChallenge(read.result.category) && (read.result.blocking || !!read.result.inPage);
+    if (!seen && !this.opts.onIntervention) return "none";
+    this.ladderedDocs.add(this.docKey());
+    await this.askLogin(clip(reason, 200), "check");
+    this.ladderedDocs.add(this.docKey());
+    if (this.stopRequest || this.opts.signal?.aborted) return "open";
+    const after = await look();
+    if (!after || after.state !== "known") return "open";
+    const r = after.result;
+    return r.category === "hard_block" || (isChallenge(r.category) && (r.blocking || !!r.inPage)) ? "open" : "cleared";
+  }
+
+  /** The page's current document, as `ladderedDocs` keys it. */
+  private docKey(): string {
+    return `${this.page.documentSeq}:${this.page.documentId}`;
   }
 
   /** The model currently driving the run. */
@@ -5089,23 +5128,20 @@ export class Agent {
         }
         case "query": {
           const expression = String(input["expression"]);
-          // Read-only for real: the expression runs in a world of its own where clicks, submits, sending data and
-          // changing the page throw, and the tab's write requests fail while it runs. The approval gate judges
-          // clicks, typing and keys, so a query that clicked "Place order" went past it (review, 3 Nov).
+          // Read-only for real: the expression runs in a world of its own where clicks, submits, sending data,
+          // changing the page and waking its scripts throw (READ_ONLY_GUARD). The approval gate judges clicks, typing
+          // and keys, so a query that clicked "Place order" went past it (review, 3 Nov). The page's own requests go on
+          // meanwhile: failing every write of the tab while a query ran failed a bot manager's sensor posts too, and a
+          // sensor that cannot report scores the session as a bot (29 Nov).
           const since = this.page.lastDocumentAt;
-          const unblock = await blockPageWrites(this.page).catch(() => null);
-          let value: unknown;
-          try {
-            value = await this.page.main.evaluate(expression, { readOnly: true, timeoutMs: 10_000 }).catch(async (e: unknown) => {
-              // An object written as the whole expression ("{count: …, rows: …}") reads as a block and throws on its first
-              // ':' (18 Nov: a run lost a call to it). The same object in parentheses is what it meant; anything else
-              // that throws is reported as before. The open MCP's direct calls only (measured there).
-              if (this.inAct && this.opts.compactSnapshots && /^\s*\{/.test(expression) && e instanceof Error && /Unexpected token ':'/.test(e.message)) return this.page.main.evaluate(`(${expression})`, { readOnly: true, timeoutMs: 10_000 });
-              throw e;
-            });
-          } finally {
-            unblock?.();
-          }
+          const value0 = await this.page.main.evaluate(expression, { readOnly: true, timeoutMs: 10_000 }).catch(async (e: unknown) => {
+            // An object written as the whole expression ("{count: …, rows: …}") reads as a block and throws on its first
+            // ':' (18 Nov: a run lost a call to it). The same object in parentheses is what it meant; anything else
+            // that throws is reported as before. The open MCP's direct calls only (measured there).
+            if (this.inAct && this.opts.compactSnapshots && /^\s*\{/.test(expression) && e instanceof Error && /Unexpected token ':'/.test(e.message)) return this.page.main.evaluate(`(${expression})`, { readOnly: true, timeoutMs: 10_000 });
+            throw e;
+          });
+          let value: unknown = value0;
           // `location` cannot be locked: a query that loaded another page is told it must only read.
           if (this.page.lastDocumentAt !== since) return err("query must only read: it loaded another page. Use navigate, click or go_back to move between pages.");
           this.note(readKey("query", input));
@@ -5152,14 +5188,8 @@ export class Agent {
             await this.page.settle({ fast: true }).catch(() => undefined);
           }
           for (;;) {
-            // Read-only, as query is: writes fail while the expression runs.
-            const unblock = await blockPageWrites(this.page).catch(() => null);
-            let value: unknown;
-            try {
-              value = await this.page.main.evaluate(expression, { readOnly: true, timeoutMs: 10_000 });
-            } finally {
-              unblock?.();
-            }
+            // Read-only, as query is (its own world; the page's own requests go on).
+            const value: unknown = await this.page.main.evaluate(expression, { readOnly: true, timeoutMs: 10_000 });
             if (this.page.lastDocumentAt !== since) return err("collect must only read: its expression loaded another page. Use navigate, click or go_back to move between pages.");
             if (!Array.isArray(value)) return err(`collect's expression must return an array with one string per row now on the page; it returned ${value === null ? "null" : typeof value}. For a single value use query.`);
             let added = 0;
@@ -7520,6 +7550,7 @@ export class Agent {
     const { host } = x;
     const policy = this.challenge.forSite(siteOf(host));
     const t0 = Date.now();
+    this.ladderedDocs.add(this.docKey());
     this.challengeOn(host);
     // Named by the never-automate site: the check's own host, or the one a solve's navigation reached.
     const stop = (): ChallengeDone => ({ kind: "done", out: this.stopExcluded(x.c, neverAutomate(host, this.opts.neverHosts) ? host : safeHost(this.page.url) || host, event) });
@@ -7599,6 +7630,8 @@ export class Agent {
       return true;
     };
     const handler = this.opts.challenges ?? challengeHandler();
+    // The page the ladder leaves (a solve's reload, a check drawn again on a new document) was worked on too.
+    const worked = (r: ChallengeResult): ChallengeResult => (this.ladderedDocs.add(this.docKey()), r);
     return handler.work({
       check: x,
       page: this.page,
@@ -7616,7 +7649,7 @@ export class Agent {
       reloaded,
       scrub: (text) => this.secrets.scrub(text),
       reachedClean: (site) => this.reachedClean.has(site),
-    });
+    }).then(worked);
   }
   /**
    * Put an obstacle to the person and watch the page meanwhile. The wait ends with whichever comes

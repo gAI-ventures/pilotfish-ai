@@ -119,8 +119,35 @@ export const PAYWALL_HOSTS = [
   "qiota.com",
 ];
 
+/**
+ * Fraud and device-intelligence vendors a site's login, checkout or sign-up page reports the device to. Several are on
+ * EasyPrivacy; blocked, the site's risk engine gets no device report and scores the session as it scores a bot (and a
+ * blocked bot manager's sensor is a tell of its own: audit, 29 Nov). They always load.
+ */
+export const FRAUD_HOSTS = [
+  "online-metrix.net", // ThreatMetrix
+  "fpjs.io", // a device-intelligence service
+  "fpcdn.io",
+  "fpnpmcdn.net",
+  "forter.com",
+  "sift.com",
+  "siftscience.com",
+  "riskified.com",
+  "signifyd.com",
+  "kount.net",
+  "kount.com",
+  "kaptcha.com", // Kount's device data collector
+  "iovation.com",
+  "iesnare.com", // iovation's device script
+  "seon.io",
+  "biocatch.com",
+  "nudatasecurity.com",
+  "accertify.net",
+  "accertify.com",
+];
+
 /** Every host rule that request blocking must leave alone. */
-export const NEVER_BLOCK: readonly string[] = [...CHALLENGE_HOSTS, ...PAYMENT_HOSTS, ...AUTH_HOSTS, ...CMP_HOSTS, ...PAYWALL_HOSTS];
+export const NEVER_BLOCK: readonly string[] = [...CHALLENGE_HOSTS, ...PAYMENT_HOSTS, ...AUTH_HOSTS, ...CMP_HOSTS, ...PAYWALL_HOSTS, ...FRAUD_HOSTS];
 
 /**
  * Anti-bot sensors served first-party, from the site's own host or a custom subdomain, so no host rule

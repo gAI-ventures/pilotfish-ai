@@ -16,6 +16,11 @@
 // "reject" mode (tier1/tier2 click Acknowledge/Accept), rules are the compact opt-out-only encoding
 // (it carries no optIn steps), opt-in eval snippets are refused, and a click guard in the isolated
 // world refuses to click anything labelled as an accept button.
+//
+// Clicks are a person's: a click the rules ask for goes out as a real mouse click on the element through the page's
+// input driver (Page.click: pointer and mouse events, isTrusted), not the isolated world's HTMLElement.click(), an
+// untrusted click with no pointer events that was often the first interaction a site's sensor recorded (29 Nov). The
+// world hands the element over by an id (pfClick); one the page cannot click (hidden, covered) gets the old click.
 
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
@@ -154,13 +159,22 @@ const CONTENT_SCRIPT = `(() => {
   ${classifierSource()}
   const KEEP = /select|s[eé]lection|selecci|selezion|auswahl|save|speicher|enregistr|guardar|salva|opslaan|zapisz|spara|preferen|choice|choix|setting|einstellung|confirm|best[aä]tig|conferm|bevestig|custom|manage/i;
   const click = HTMLElement.prototype.click;
+  // Elements handed to the host for a real click, by id: the host resolves one (__pfAcTarget), clicks it, and says so
+  // (__pfAcClicked), or asks for this world's own click instead (__pfAcNativeClick).
+  const targets = new Map();
+  let nextTarget = 0;
+  globalThis.__pfAcTarget = (id) => targets.get(id) || null;
+  globalThis.__pfAcClicked = (id) => { targets.delete(id); };
+  globalThis.__pfAcNativeClick = (id) => { const el = targets.get(id); targets.delete(id); if (el) click.call(el); };
   HTMLElement.prototype.click = function () {
     const label = String(this.innerText || this.value || this.getAttribute("aria-label") || this.title || this.textContent || "").trim().slice(0, 200);
     if (label && __pfClassify(label) === "accept" && !KEEP.test(label)) {
       send({ type: "pfRefusedClick", text: label.slice(0, 80) });
       return;
     }
-    return click.call(this);
+    const id = ++nextTarget;
+    targets.set(id, this);
+    send({ type: "pfClick", id });
   };
 })();
 ${readFileSync(join(distDir, "autoconsent.playwright.js"), "utf8")}`;
@@ -204,6 +218,8 @@ const POPUP_SEARCH_MS = 6_500;
 const CMP_LOAD_MS = 6_000;
 /** Intermediate opt-out steps hand over to another rule/frame; wait this long for autoconsentDone. */
 const HANDOVER_MS = 3_000;
+/** How long a banner click waits for the page's own click or typing to end before it uses the world's own click. */
+const CLICK_WAIT_MS = 15_000;
 /** autoconsent announces itself (init) within a few ms of commit on an http(s) document. */
 const INIT_MS = 1_500;
 /** The first detection round starts when the page is idle after DOMContentLoaded. */
@@ -242,6 +258,8 @@ export class ConsentEngine {
   private readonly armed = new WeakSet<CDPSession>();
   private readonly retried = new WeakSet<CDPSession>();
   private readonly retryTimers = new Set<NodeJS.Timeout>();
+  /** Each page's banner clicks, one after another. */
+  private readonly clicking = new WeakMap<Page, Promise<void>>();
   private disposed = false;
   private readonly config: Config;
 
@@ -361,7 +379,7 @@ export class ConsentEngine {
       s.on("Runtime.bindingCalled", (e) => {
         if (e.name !== BINDING) return;
         const ctx = contexts.get(e.executionContextId);
-        if (ctx) void this.onMessage(s, page, e.executionContextId, ctx, e.payload).catch(() => undefined);
+        if (ctx) void this.onMessage(s, page, e.executionContextId, ctx, e.payload, frame).catch(() => undefined);
       }),
       s.on("Network.requestWillBeSent", (e) => {
         if (!isCmpRequest(e.request.url)) return;
@@ -382,7 +400,7 @@ export class ConsentEngine {
 
   // ---------------------------------------------------------------- messages
 
-  private async onMessage(s: CDPSession, page: Page, contextId: number, ctx: ContextInfo, payload: string): Promise<void> {
+  private async onMessage(s: CDPSession, page: Page, contextId: number, ctx: ContextInfo, payload: string, frame?: FrameSession): Promise<void> {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(payload) as Record<string, unknown>;
@@ -442,6 +460,16 @@ export class ConsentEngine {
       case "autoconsentError":
         this.emit("error", { ...base, error: "autoconsent", details: msg.details });
         return;
+      case "pfClick": {
+        // One at a time per page, in the order the rules asked.
+        const id = Number(msg.id);
+        if (!Number.isInteger(id)) return;
+        const prev = this.clicking.get(page) ?? Promise.resolve();
+        const next = prev.then(() => this.realClick(s, contextId, id, frame)).catch(() => undefined);
+        this.clicking.set(page, next);
+        await next;
+        return;
+      }
       case "pfRefusedClick":
         st.refused++;
         this.emit("error", { ...base, error: `refused to click an accept button: "${String(msg.text)}"` });
@@ -461,6 +489,37 @@ export class ConsentEngine {
       default:
         return; // visualDelay
     }
+  }
+
+  /**
+   * A click the rules asked for, as a person's: the element the world holds for `id`, clicked through Page.click (the
+   * input driver's approach, dwell and press where the page is humanized); not while the page's own click or typing is
+   * under way (it would take a field's focus mid-text), for up to CLICK_WAIT_MS. One that cannot be clicked so (hidden,
+   * covered, gone, no frame) gets the world's own click, as before.
+   */
+  private async realClick(s: CDPSession, contextId: number, id: number, frame: FrameSession | undefined): Promise<void> {
+    let done = false;
+    if (frame && !frame.page.closed) {
+      let objectId: string | undefined;
+      try {
+        const r = await s.send("Runtime.evaluate", { contextId, expression: `__pfAcTarget(${id})`, returnByValue: false }, { timeoutMs: 5_000 });
+        objectId = r.result.objectId;
+        if (objectId) {
+          const { node } = await s.send("DOM.describeNode", { objectId });
+          const until = Date.now() + CLICK_WAIT_MS;
+          while (frame.page.inputBusy && Date.now() < until && !frame.page.closed) await new Promise((r) => setTimeout(r, 100));
+          if (!frame.page.inputBusy && !frame.page.closed) {
+            await frame.page.click(frame, node.backendNodeId);
+            done = true;
+          }
+        }
+      } catch {
+        done = false;
+      } finally {
+        if (objectId) void s.send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+      }
+    }
+    await s.send("Runtime.evaluate", { contextId, expression: done ? `__pfAcClicked(${id})` : `__pfAcNativeClick(${id})`, returnByValue: true }, { timeoutMs: 5_000 }).catch(() => undefined);
   }
 
   private reply(s: CDPSession, contextId: number, message: unknown): Promise<unknown> {

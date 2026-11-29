@@ -163,7 +163,62 @@ export function findChromium(o: { env?: NodeJS.ProcessEnv; exists?: (p: string) 
   return undefined;
 }
 
-export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: LaunchSpawn = {}): string[] {
+/**
+ * Every Chrome switch defaultArgs can pass (an extension's own aside: LaunchSpawn.args, each extension keeps its own
+ * list), with why it is needed. Stock Chrome passes none of them, and some are read: --disable-features with
+ * MediaRouter made a bot detector call stock Chrome automation, --test-type made it call it an anti-detect browser
+ * (bisected on stock Chrome, 29 Nov). A switch added to defaultArgs without an entry here fails launcher.test.ts.
+ */
+export const LAUNCH_FLAGS: Readonly<Record<string, string>> = {
+  "--remote-debugging-pipe": "the CDP channel (fd 3/4); no port open on the host",
+  "--user-data-dir": "a profile of the run's own (temp, or the caller's)",
+  "--window-size": "the viewport the task is sized to",
+  "--no-first-run": "no first-run page or dialog over the startup tab",
+  "--no-default-browser-check": "no 'make Chrome your default' bar",
+  "--disable-background-networking": "no Chrome service traffic (component, variations, GCM) through the task's paid route",
+  "--disable-background-timer-throttling": "a tab the agent reads while another is in front keeps its timers (bisect: no detector change)",
+  "--disable-backgrounding-occluded-windows": "a window behind others, or on a virtual display, counts as visible (measured: a hidden page stalls detectors' and sites' scripts)",
+  "--disable-renderer-backgrounding": "a background tab's renderer keeps its priority while the agent works in it (bisect: no detector change)",
+  "--disable-breakpad": "no crash dumps uploaded from servers (bisect: no detector change)",
+  "--disable-component-update": "no component downloads at start (paid route, start time)",
+  "--disable-default-apps": "no default apps installed into the temp profile",
+  "--disable-domain-reliability": "no reliability beacons to Google",
+  "--disable-sync": "no sync sign-in prompts or traffic",
+  "--disable-client-side-phishing-detection": "no phishing model download (paid route); Safe Browsing's lists stay",
+  "--disable-hang-monitor": "no 'page unresponsive' dialog blocking a slow page the agent waits on (bisect: no detector change)",
+  "--disable-popup-blocking": "popups a site opens after a slow request from the agent's click still open (page-visible: window.open without a gesture succeeds; measured: not read as a bot) — kept for now",
+  "--disable-prompt-on-repost": "a reload of a POSTed page does not stop on Chrome's resubmit dialog (bisect: no detector change)",
+  "--disable-search-engine-choice-screen": "no search-engine choice dialog over the startup tab",
+  "--disable-session-crashed-bubble": "no 'restore pages' bubble after an unclean exit (bisect: no detector change)",
+  "--metrics-recording-only": "no usage reports uploaded",
+  "--password-store": "basic: no OS keychain prompt (Linux) (bisect: no detector change)",
+  "--use-mock-keychain": "no macOS keychain prompt (bisect: no detector change)",
+  "--mute-audio": "a server has no speakers and a laptop's should stay quiet (bisect: no tampering, not a bot)",
+  "--disable-infobars": "headless: keeps Chrome's unsupported-flag bar off the startup tab (measured 29 Nov: without it a headless first page is 56 px shorter; headed Chrome ignores it, see replaceStartupTab; bisect: no detector change)",
+  "--disable-blink-features": "AutomationControlled: navigator.webdriver false, which --remote-debugging-pipe turns on; Chrome's unsupported-flag bar it brings is left on the startup tab (replaceStartupTab)",
+  "--disable-features": "Chrome's own startup requests to hosts pages use too (AI mode, Safe Browsing's real-time key, the network clock) and the features listed beside them; never MediaRouter",
+  "--enable-features": "WebMCP where it is on; NetworkService in process",
+  "--optimization-guide-manifest-override": "no on-device model manifest download at every start",
+  "--headless": "headless runs",
+  "--hide-scrollbars": "plain headless only (a 0 px scrollbar is not a desktop's)",
+  "--disable-dev-shm-usage": "Linux servers: /dev/shm is small in containers",
+  "--enable-unsafe-swiftshader": "headed on a GPU-less Linux server: WebGL at all (Chrome no longer falls back by itself)",
+  "--user-agent": "a chosen user agent as the browser's own (a worker's script fetch)",
+  "--proxy-server": "the task's exit (the local forwarder)",
+  "--proxy-bypass-list": "Chrome's own service hosts stay off the paid route",
+  "--lang": "the task's UI locale",
+  "--accept-lang": "the task's language list as the browser's own (navigator.languages and Accept-Language, in their stock place)",
+  "--ignore-certificate-errors": "tests and local development only (LaunchOptions.ignoreHTTPSErrors)",
+};
+
+/** The switch of a command-line argument ("--disable-features=A,B" → "--disable-features"), or null for a URL. */
+export function switchOf(arg: string): string | null {
+  if (!arg.startsWith("--")) return null;
+  const i = arg.indexOf("=");
+  return i < 0 ? arg : arg.slice(0, i);
+}
+
+export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: LaunchSpawn = {}, os: NodeJS.Platform = platform()): string[] {
   const { width, height } = opts.viewport ?? { width: 1280, height: 800 };
   const args = [
     "--remote-debugging-pipe",
@@ -199,7 +254,10 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
     // hosts pages use too (reCAPTCHA among them), so they cannot bypass the proxy: through it they ride the paid
     // exit whenever any site is routed (CHECK_SERVICE_HOSTS).
     // An extension may disable more (LaunchSpawn.disableFeatures): a second --disable-features would replace this one.
-    `--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AcceptCHFrame,AutoExpandDetailsElement,CertificateTransparencyComponentUpdater,DestroyProfileOnBrowserClose,HttpsUpgrades,PrivacySandboxSettings4,LensOverlay,AimEnabled,SafeBrowsingHashPrefixRealTimeLookups,NetworkTimeServiceQuerying${extra.disableFeatures?.length ? `,${extra.disableFeatures.join(",")}` : ""}`,
+    // MediaRouter and DialMediaRouteProvider stay on (29 Nov, measured): disabling them, as Puppeteer and Playwright do, is
+    // read by a widely used bot detector as Chromium automation; stock Chrome with only that flag added was labelled a bot,
+    // and the same launch without it was not.
+    `--disable-features=Translate,OptimizationHints,AcceptCHFrame,AutoExpandDetailsElement,CertificateTransparencyComponentUpdater,DestroyProfileOnBrowserClose,HttpsUpgrades,PrivacySandboxSettings4,LensOverlay,AimEnabled,SafeBrowsingHashPrefixRealTimeLookups,NetworkTimeServiceQuerying${extra.disableFeatures?.length ? `,${extra.disableFeatures.join(",")}` : ""}`,
     // WebMCP (webmcp.ts): pages may register tools for agents. Without it only a page with the origin trial's token can.
     `--enable-features=NetworkService,NetworkServiceInProcess2${(extra.webmcp ?? opts.webmcp ?? true) ? ",WebMCP" : ""}`,
     // The on-device model manifest registers itself with the component updater and installs at every start
@@ -213,14 +271,14 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
     `--optimization-guide-manifest-override=${join(userDataDir, MODEL_MANIFEST_OVERRIDE)}`,
   ];
   // Headless hides scrollbars unless an extension keeps them (LaunchSpawn.hideScrollbars).
+  // Headed, Chrome puts a bar over the startup tab for a flag it calls unsupported ("You are using an unsupported
+  // command-line flag: ..."; --disable-blink-features above is one, so is --enable-unsafe-webgpu or
+  // --ignore-certificate-errors): 56 px off the page and a yellow band in the live view. Until 29 Nov --test-type kept it
+  // away, and --test-type alone made a widely used bot detector call stock Chrome an anti-detect browser (tampering, ML
+  // 0.98, measured that day; every other flag left it clean). The bar sits on the startup tab only, so launch() puts a
+  // fresh tab in its place instead (replaceStartupTab).
   if (opts.headless !== false) args.push("--headless=new", ...(extra.hideScrollbars === false ? [] : ["--hide-scrollbars"]));
-  // Headed, Chrome puts a bar over every page for a flag it calls unsupported ("You are using an unsupported
-  // command-line flag: ..."; --enable-unsafe-swiftshader below is one): 56 px off the page, a window 143 px taller
-  // than its page where a desktop Chrome's is 85-90, and a yellow band in the live view and every screenshot (on
-  // every headed session that passes such a flag). --test-type is what keeps that bar away (Chrome's own test harnesses
-  // pass it); a page sees nothing of it.
-  else args.push("--test-type");
-  if (platform() === "linux") args.push("--disable-dev-shm-usage");
+  if (os === "linux") args.push("--disable-dev-shm-usage");
   // Headed on Linux, a server's virtual display (Xvfb) has no GPU, and Chrome no longer falls back to its
   // software renderer (SwiftShader) for WebGL by itself: on Chrome 156 the page and its workers had no WebGL
   // or WebGL2 at all, which no desktop browser lacks (a bot signal on its own, and maps and canvas-heavy
@@ -229,7 +287,7 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
   // untrusted shaders through a JIT in the GPU process, a weaker boundary than a hardware driver, which is
   // why Chrome made it opt-in; the GPU and renderer sandboxes stay on. Only used where no GPU answers, so a
   // Linux desktop with a working GPU renders WebGL on it as before.
-  if (opts.headless === false && platform() === "linux") args.push("--enable-unsafe-swiftshader");
+  if (opts.headless === false && os === "linux") args.push("--enable-unsafe-swiftshader");
   // An extension's own flags (LaunchSpawn.args).
   if (extra.args?.length) args.push(...extra.args);
   // The browser's own user agent (LaunchOptions.userAgent): what no session override reaches.
@@ -318,6 +376,25 @@ function noteLiveVersion(executablePath: string, version: string): void {
   if (hit) hit.version = version;
 }
 
+/** What typed text a CDP message carries: Input.insertText's text, a key event's key, code, text and key codes. */
+const TYPED_FIELDS = ["text", "unmodifiedText", "key", "code", "keyIdentifier", "windowsVirtualKeyCode", "nativeVirtualKeyCode"];
+
+/**
+ * A CDP message as debugWire prints it, with what it types left out: under humanized input every character of a
+ * password goes over the wire as a key event, and a debug log is no place for it (nor for any typed text).
+ */
+export function wireText(m: string): string {
+  if (!m.includes('"Input.')) return m;
+  try {
+    const msg = JSON.parse(m) as { method?: string; params?: Record<string, unknown> };
+    if (!msg.params || (msg.method !== "Input.insertText" && msg.method !== "Input.dispatchKeyEvent" && msg.method !== "Input.imeSetComposition")) return m;
+    for (const k of TYPED_FIELDS) if (k in msg.params) msg.params[k] = "•";
+    return JSON.stringify(msg);
+  } catch {
+    return m;
+  }
+}
+
 /** "en-IN" → "en-IN,en"; "en" → "en". */
 export function acceptLanguage(locale: string): string {
   const base = locale.split("-")[0]!;
@@ -329,6 +406,18 @@ export interface LaunchedProcess {
   userDataDir: string;
   ownsUserDataDir: boolean;
   executablePath: string;
+  /**
+   * The language list the browser was started with (its last --accept-lang), or undefined: navigator.languages and
+   * the Accept-Language header of every request are these, in the place Chrome puts that header itself.
+   */
+  acceptLanguages?: string;
+}
+
+/** The value of the last `--accept-lang=` among a launch's arguments (Chrome takes the last one), or undefined. */
+export function launchLanguages(args: readonly string[]): string | undefined {
+  let out: string | undefined;
+  for (const a of args) if (a.startsWith("--accept-lang=")) out = a.slice("--accept-lang=".length);
+  return out || undefined;
 }
 
 /**
@@ -423,7 +512,7 @@ export async function launch(launchOpts: LaunchOptions = {}): Promise<Browser> {
   const transport = new PipeTransport(child.stdio[3] as Writable, child.stdio[4] as Readable);
   const connection = new Connection(transport, {
     ...opts.connection,
-    onWire: opts.debugWire ? (dir, m) => process.stderr.write(`${dir === "send" ? "→" : "←"} ${m.slice(0, 400)}\n`) : opts.connection?.onWire,
+    onWire: opts.debugWire ? (dir, m) => process.stderr.write(`${dir === "send" ? "→" : "←"} ${wireText(m).slice(0, 400)}\n`) : opts.connection?.onWire,
   });
 
   const exitPromise = new Promise<never>((_, reject) => {
@@ -433,7 +522,8 @@ export async function launch(launchOpts: LaunchOptions = {}): Promise<Browser> {
     child.once("error", (err) => reject(new Error(`Failed to spawn Chromium at ${executablePath}: ${err.message}`)));
   });
 
-  const launched: LaunchedProcess = { process: child, userDataDir, ownsUserDataDir, executablePath };
+  const acceptLanguages = launchLanguages(args);
+  const launched: LaunchedProcess = { process: child, userDataDir, ownsUserDataDir, executablePath, ...(acceptLanguages ? { acceptLanguages } : {}) };
   const browser = new Browser(connection, launched, opts);
   prepared.attach?.(browser);
   if (display) browser.addCleanup(() => display.close());
@@ -483,8 +573,28 @@ export async function launch(launchOpts: LaunchOptions = {}): Promise<Browser> {
       process.emitWarning(`pilotfish: ${executablePath} was read as Chrome ${uaMajor} before launch but runs ${live}; its own user agent named the wrong major this time`, { code: "PILOTFISH_UA_VERSION" });
     }
   }
+  // Headed: Chrome's unsupported-flag bar sits over the startup tab only (--disable-blink-features is such a flag), so a
+  // fresh tab takes its place before anything uses it. Measured on Chrome 158: the startup tab's window 151 px taller
+  // than its page, a tab opened after it 95 px, as with no flag at all.
+  if (opts.headless === false) await replaceStartupTab(browser);
   await prepared.ready?.(browser);
   return browser;
+}
+
+/**
+ * Open a fresh tab in the launched window and close the tab(s) Chrome started with, so no page carries the bar Chrome
+ * puts over its startup tab for an unsupported flag. Best effort: a failure keeps the startup tab.
+ */
+async function replaceStartupTab(browser: Browser): Promise<void> {
+  const startup = browser.allPages();
+  if (!startup.length) return;
+  try {
+    const fresh = await browser.newPage();
+    // Awaited: until Chrome answers, the startup tab still counts among the browser's pages.
+    for (const p of startup) if (p !== fresh) await p.close().catch(() => undefined);
+  } catch {
+    /* keep the startup tab */
+  }
 }
 
 /** Human-readable launch failure with the most common server-side causes called out. */

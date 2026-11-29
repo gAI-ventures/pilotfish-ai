@@ -54,7 +54,7 @@ export interface InputDriver {
   keyHoldMs(): number;
   /** Where in a hit-tested box to press (the centre is `centre`). */
   aim(centre: Point, rect: Rect): Point;
-  /** How `text` is typed key by key, or null to insert it at once (secrets and password fields are always inserted). */
+  /** How `text` is typed key by key (a secret or a password field's too), or null to insert it at once. */
   typing(text: string): TypingPace | null;
   /** The wheel events a scroll of `delta` px is sent as (signed like it), and the gap after each (ms). */
   wheel(delta: number): number[];

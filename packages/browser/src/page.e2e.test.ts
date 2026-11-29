@@ -39,7 +39,13 @@ const SHOP_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>Check
 <p id="total">Total $45.00</p><input id="qty" value="1">
 <button id="buy" onclick="window.__clicked = true; fetch('/order', { method: 'POST', body: 'x' })">Place order</button>
 <form id="f" method="post" action="/order"><button>Send</button></form>
+<input id="n" type="number" value="3"><dialog id="d">Saved</dialog><details id="det"><summary>More</summary>Shipping</details>
+<script>window.__focused = 0; document.getElementById('qty').addEventListener('focus', () => window.__focused++);</script>
 </body></html>`;
+
+/** A page whose service worker answers /sw-echo itself. */
+const SW_PAGE = `<!doctype html><html><head><meta charset="utf-8"><title>sw</title></head><body>sw</body></html>`;
+const SW_SCRIPT = `self.addEventListener('install', () => self.skipWaiting()); self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim())); self.addEventListener('fetch', (e) => { if (new URL(e.request.url).pathname === '/sw-echo') e.respondWith(new Response('from the worker')); });`;
 
 interface Events {
   moves: number;
@@ -76,6 +82,9 @@ interface Events {
         res.end(SHOP_PAGE);
         return;
       }
+      if (path === "/sw-page") return void res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(SW_PAGE);
+      if (path === "/sw.js") return void res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end(SW_SCRIPT);
+      if (path === "/sw-echo") return void res.writeHead(200, { "content-type": "text/plain" }).end("from the network");
       if (path === "/missing") {
         res.writeHead(404, { "content-type": "text/html; charset=utf-8" });
         res.end(`<!doctype html><title>404</title><h1>Not found</h1>`);
@@ -202,6 +211,49 @@ interface Events {
       // The tools' world keeps its DOM methods.
       await p.main.evaluate("document.querySelector('#buy').click()");
       expect(await p.main.evaluate("window.__clicked", { mainWorld: true })).toBe(true);
+    } finally {
+      await p.close();
+    }
+  }, 30_000);
+
+  it("an expression held to reading cannot wake the page or keep anything either: focus, dialogs, steps, history, storage, cookies (29 Nov)", async () => {
+    const p = await browser.newPage();
+    try {
+      await p.navigate(`${origin}/shop`);
+      const ro = (expression: string) => p.main.evaluate(expression, { readOnly: true });
+      for (const act of [
+        "document.querySelector('#qty').focus()",
+        "document.querySelector('#d').showModal()",
+        "document.querySelector('#n').stepUp()",
+        "document.querySelector('#qty').select()",
+        "document.querySelector('#det').open = true",
+        "history.pushState({}, '', '/elsewhere')",
+        "localStorage.setItem('k', 'v')",
+        "document.cookie = 'k=v'",
+        "document.title = 'changed'",
+        "new BroadcastChannel('x')",
+      ]) await expect(ro(act), act).rejects.toThrow(/read-only: /);
+      expect(await p.main.evaluate("window.__focused", { mainWorld: true })).toBe(0);
+      expect(await p.main.evaluate("[document.querySelector('#n').value, document.querySelector('#d').open, document.querySelector('#det').open, location.pathname, localStorage.getItem('k'), document.cookie, document.title].join('|')", { mainWorld: true })).toBe("3|false|false|/shop|||Checkout");
+      // Reads and scrolling still work.
+      expect(await ro("window.scrollTo(0, 10), localStorage.getItem('k') === null && document.querySelector('#det').open === false")).toBe(true);
+    } finally {
+      await p.close();
+    }
+  }, 30_000);
+
+  it("after a write block the site's service worker answers again (the bypass is put back)", async () => {
+    const p = await browser.newPage();
+    try {
+      await p.navigate(`${origin}/sw-page`);
+      const ready = await p.main.evaluate<string>("navigator.serviceWorker.register('/sw.js').then(() => navigator.serviceWorker.ready).then(() => new Promise((r) => { if (navigator.serviceWorker.controller) return r('controlled'); navigator.serviceWorker.addEventListener('controllerchange', () => r('controlled')); setTimeout(() => r('timeout'), 8000); }))", { mainWorld: true, timeoutMs: 15_000 });
+      expect(ready).toBe("controlled");
+      const echo = () => p.main.evaluate<string>("fetch('/sw-echo').then((r) => r.text())", { mainWorld: true });
+      expect(await echo()).toBe("from the worker");
+      const unblock = await blockPageWrites(p);
+      unblock();
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await echo()).toBe("from the worker");
     } finally {
       await p.close();
     }
