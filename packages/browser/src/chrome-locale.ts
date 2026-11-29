@@ -6,8 +6,9 @@
 // resources and its default Intl locale from the interface language. So a stock Chrome on an English (India) machine
 // sends "en-GB,en-US;q=0.9,en;q=0.8", where the old rule (the locale, then its base) sent "en-IN,en;q=0.9": a list no
 // stock Chrome makes by itself, which a site's edge can read on every request with no script. 29 Nov, from one address
-// and one machine: a grocery site's product API refused its first call (403) 5 of 5 times with en-IN,en, and allowed
-// it 4 of 4 with en-US,en or en-GB,en.
+// and one machine: a grocery site's product API refused its first call (403) 5 of 5 times with en-IN,en and allowed
+// it 4 of 4 with en-US,en or en-GB,en, interleaved; an hour later the old build and this one were both allowed 4 of 4,
+// so such a list tips a score already near refusal rather than refusing alone.
 //
 // STOCK was measured on Google Chrome 158 (Windows, 29 Nov 2026): a fresh profile started with --lang=<locale> and no
 // --accept-lang, navigator.languages and Intl.DateTimeFormat().resolvedOptions().locale read back. Measure it again the
