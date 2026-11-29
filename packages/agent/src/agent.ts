@@ -165,6 +165,9 @@ export const STUCK_NOTE =
 
 /** The kinds of stall `onStall` is asked about. */
 const ALL_STALLS = ["loop", "failures", "budget"] as const;
+
+/** Bot managers whose edge block a new route can change (a hard block of theirs gets one other route). */
+const BOT_MANAGERS = /^(akamai|cloudflare|datadome|human|perimeterx|kasada|imperva|incapsula|aws-waf|f5|shape)$/i;
 /**
  * Tool results context editing keeps (`request`), and after a model switch: a changes-only observation diffs against a
  * full snapshot still among them (`renderObservation`), so both read these.
@@ -1791,6 +1794,8 @@ export class Agent {
   private readonly ladderedDocs = new Set<string>();
   /** Rate-limit waits per site this run (RATE_WAITS_MS long at most, Retry-After first). */
   private readonly rateWaits = new Map<string, number>();
+  /** Sites whose bot-manager block got its one other route this run (hardBlockElsewhere). */
+  private readonly blockRetried = new Set<string>();
   /** Those of them the ladder saw go: one drawn on the same page again is put to the model once. */
   private readonly inPagePassed = new Set<string>();
   /** A HUMAN check cleared on this site at this time: a full page load soon after tends to bring it back. */
@@ -6817,6 +6822,24 @@ export class Agent {
             return { note: `${host} limited the run's requests (rate limit); after waiting ${Math.round(ms / 1_000)} s the page loaded again.`, snap: again.snap };
           }
           return this.interruptionOn(again.result, again.input, again.snap);
+        }
+      }
+      // A bot manager's block (a named vendor's edge refusal): one other route before the run stops, as a challenge
+      // gets. The host's escalation reroutes the site onto the exit, else moves the run to a fresh exit with the site's
+      // bot cookies dropped, and never for a site signed in (its IP stays). Such a refusal is often the exit's own record:
+      // a first visit met an "Access Denied" (29 Nov, live) and a new address is one load.
+      if (BOT_MANAGERS.test(c.vendor ?? "") && this.opts.escalateChallenge && !this.blockRetried.has(site) && !this.opts.signal?.aborted) {
+        this.blockRetried.add(site);
+        const out = await this.opts.escalateChallenge({ host, url: this.page.url, category: c.category, ...(c.vendor ? { vendor: c.vendor } : {}), source: "classifier", attempt: 1 }).catch(() => "exhausted" as const);
+        if (out === "rerouted" && !this.opts.signal?.aborted) {
+          await this.page.waitForContent(5_000).catch(() => false);
+          const next = await captureSnapshot(this.page, { viewportBand: 1, previous: cur });
+          const again = await readPage(this.page, next);
+          if (again.state !== "unknown" && !again.result.blocking) {
+            event("auto_cleared");
+            return { note: `${host} refused this run's first address; reached another way, the page loaded.`, snap: again.snap };
+          }
+          if (again.state !== "unknown") return this.interruptionOn(again.result, again.input, again.snap);
         }
       }
       event("stopped");

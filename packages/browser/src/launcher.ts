@@ -246,7 +246,8 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
     "--use-mock-keychain",
     "--mute-audio",
     "--disable-infobars",
-    "--disable-blink-features=AutomationControlled",
+    // An extension may disable more Blink features (LaunchSpawn.disableBlinkFeatures): a second flag would replace this one.
+    `--disable-blink-features=${["AutomationControlled", ...(extra.disableBlinkFeatures ?? [])].join(",")}`,
     // The last three are Chrome's own requests at startup, before any page (Chrome 156): the omnibox's AI Mode
     // check (www.google.com/async/folae), Safe Browsing's real-time lookup key (www.gstatic.com; Safe Browsing
     // keeps its local lists, which --disable-background-networking may already keep from updating: not

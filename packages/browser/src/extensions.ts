@@ -23,6 +23,8 @@ export interface PreparedLaunch {
 export interface LaunchSpawn {
   /** More features for --disable-features (one flag: a second would replace the first). */
   disableFeatures?: string[];
+  /** More Blink features for --disable-blink-features, after AutomationControlled (one flag: a second would replace the first). */
+  disableBlinkFeatures?: string[];
   /** false keeps a headless window's scrollbars (by default they are hidden). */
   hideScrollbars?: boolean;
   /** More flags, after the platform's own and before the user agent, proxy and language (LaunchOptions.args come last). */
