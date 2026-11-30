@@ -42,6 +42,7 @@ class TaskRequest(TypedDict, total=False):
     login: str
     accounts: Dict[str, str]
     identity: str
+    deviceOs: Literal["windows", "macos", "linux"]
     credentials: List[str]
     preApproved: PreApproved
     allowedHosts: List[str]
