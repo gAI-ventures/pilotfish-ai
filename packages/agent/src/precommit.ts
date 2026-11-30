@@ -766,6 +766,8 @@ export interface CheckedOnSite {
   amount: number | null;
   /** The page's address (no fragment) where they matched. */
   url: string;
+  /** The page (origin and path) the checked step's press opened on the same site, when it opened one (`pressLed`). */
+  ledTo?: string;
   at: number;
 }
 
@@ -782,19 +784,40 @@ export const CARRY_MS = 15 * 60_000;
 
 const checkKey = (f: Pick<FieldCheck, "field" | "want">) => `${f.field}|${f.want.toLowerCase()}`;
 const pageOf = (url: string) => url.replace(/#.*$/, "");
+/** A page's origin and path: the page a press opened, whatever query it later carries. */
+const pathOf = (url: string) => {
+  try {
+    const u = new URL(url);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return pageOf(url);
+  }
+};
 
 /**
- * A pay step on another page of the same site (the one its checkout led to) that does not show a requirement the site's
- * previous pay step in this run matched, at the same total, within `CARRY_MS`: that requirement counts as matched. A
- * payment page lists the total and the ways to pay, not the items, so the cart's checked "3 packs" was "not shown" one
- * click later and the person got a plain yes/no instead of their payment card (30 Nov, live). Never on the page it was
- * checked on (there, not shown means the page changed under the person's question), nor across a mismatch, another
- * total, an unread total, another site or an older check.
+ * The checked pay step was pressed and opened another page of its site (a cart's "Proceed to Pay" → the payment page):
+ * that page is recorded, and what the step checked stands on it (`carryChecked`), whatever total it shows (a way to pay
+ * may bring an offer, a fee may show only there: 30 Nov, live, the cart read ₹224.25 and the payment page "Pay 192").
+ */
+export function pressLed(prior: CheckedOnSite | undefined, site: string, fromUrl: string, toUrl: string): CheckedOnSite | undefined {
+  if (!prior || prior.site !== site || prior.url !== pageOf(fromUrl) || pathOf(toUrl) === pathOf(fromUrl)) return prior;
+  return { ...prior, ledTo: pathOf(toUrl) };
+}
+
+/**
+ * A pay step on another page of the same site that does not show a requirement the site's previous pay step in this run
+ * matched, within `CARRY_MS`: on the page that step's press opened (`pressLed`), or on another at the same total, that
+ * requirement counts as matched. A payment page lists the total and the ways to pay, not the items, so the cart's
+ * checked "3 packs" was "not shown" one click later and the person got a plain yes/no instead of their payment card
+ * (30 Nov, live). Never on the page it was checked on (there, not shown means the page changed under the person's
+ * question), nor across a mismatch, another site or an older check.
  */
 export function carryChecked(result: PrecommitResult, prior: CheckedOnSite | undefined, at: CheckWhere): PrecommitResult {
   const now = at.now ?? Date.now();
   if (result.verdict !== "not_shown" || !prior || prior.site !== at.site || now - prior.at > CARRY_MS || prior.url === pageOf(at.url)) return result;
-  if (at.amount === null || prior.amount === null || Math.abs(at.amount.value - prior.amount) > 0.005) return result;
+  const opened = !!prior.ledTo && prior.ledTo === pathOf(at.url);
+  const sameTotal = at.amount !== null && prior.amount !== null && Math.abs(at.amount.value - prior.amount) <= 0.005;
+  if (!opened && !sameTotal) return result;
   const fields = result.fields.map((f) => (f.verdict === "not_shown" && prior.keys.has(checkKey(f)) ? { ...f, verdict: "match" as const, by: "rule" as const } : f));
   if (fields.some((f) => f.verdict !== "match")) return result;
   return { verdict: "match", fields };

@@ -596,6 +596,16 @@ export function objectWords(text: string): string[] {
  * and the approval said the cart of those very chips did not show it.
  */
 export function targetWords(target: string, startUrl = ""): string[] {
+  return objectWords(targetText(target, startUrl));
+}
+
+/**
+ * The plan's target in readable words, less where it is bought or sent (`targetWords`): "3 packs of popular salted
+ * potato chips (around ₹20 each) on <site's name>, delivered to <address>" → "3 packs of popular salted potato chips".
+ * The final step's check holds the page to it too: with the site's name in it, its words were never on the cart, the
+ * rule could not settle it, and a model said match, then mismatch, on the same cart row (30 Nov, live).
+ */
+export function targetText(target: string, startUrl = ""): string {
   const site = new Set<string>();
   try {
     const u = new URL(startUrl);
@@ -603,8 +613,14 @@ export function targetWords(target: string, startUrl = ""): string[] {
   } catch {
     /* no start page: no site words */
   }
-  const text = target.replace(/\([^)]*\)/g, " ").replace(/\b(?:to be\s+|for\s+)?deliver(?:ed|y|ing)?\s+(?:to|at)\b[^,;.\n]*/gi, " ");
-  return objectWords(text).filter((w) => !site.has(w));
+  let t = target.replace(/\([^)]*\)/g, " ").replace(/\b(?:to be\s+|for\s+)?deliver(?:ed|y|ing)?\s+(?:to|at)\b[^,;.\n]*/gi, " ");
+  if (site.size) t = t.replace(/[\p{L}\p{N}]+/gu, (w) => (site.has(w.toLowerCase()) ? " " : w));
+  return t
+    .replace(/\b(?:on|at|from|via|through|in)\s*(?=[,;.]|$)/gi, " ")
+    .replace(/\s+([,;.])/g, "$1")
+    .replace(/(?:[,;.]\s*)+$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 /** Cities known by two names: either one on the page shows the other. */
