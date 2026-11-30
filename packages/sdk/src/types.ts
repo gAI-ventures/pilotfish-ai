@@ -37,7 +37,7 @@ export interface TaskRequest {
   accounts?: Record<string, string>;
   /** In a shared project: run as this identity (`idn_…`). */
   identity?: string;
-  /** The kind of computer the browser presents as: Windows, Mac or an honest Linux desktop. Omitted: your settings', else Windows. */
+  /** The kind of computer the browser presents as: Windows, Mac or an honest Linux desktop. Omitted: your settings', else Linux. */
   deviceOs?: "windows" | "macos" | "linux";
   /** The identity's saved logins to use, by id (`cred_…`). */
   credentials?: string[];
