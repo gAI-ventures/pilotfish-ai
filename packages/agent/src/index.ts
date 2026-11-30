@@ -33,6 +33,7 @@ export {
   PROVIDER_SITES,
   signInHowQuestion,
   signInHowWords,
+  signInIdentifierIn,
   signInPreference,
   signInUnclear,
   signInWaysText,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
+import { signInIdentifierIn,
   looksLikePhone,
   parseSignInAsk,
   readSignIn,
@@ -236,5 +236,30 @@ describe("a sign-in page's address", () => {
     const { isAuthPath } = await import("./sign-in.js");
     for (const path of ["/auth", "/login", "/sign-in", "/account/login", "/signin/v2"]) expect(isAuthPath(path), path).toBe(true);
     for (const path of ["/how-to-fix-login-problems", "/authors", "/instamart"]) expect(isAuthPath(path), path).toBe(false);
+  });
+});
+
+describe("a sign-in's identifier given in words (1 Dec)", () => {
+  it("a phone number or an email is the identifier of a sign-in by code; a password spoken of, a code, or two numbers is none", () => {
+    expect(signInIdentifierIn("use my number 415 555 0134 and an OTP")).toEqual({ identifier: "415 555 0134", channel: "sms" });
+    expect(signInIdentifierIn("+91 98765-43210")).toEqual({ identifier: "+91 98765-43210", channel: "sms" });
+    expect(signInIdentifierIn("send the code to ada@example.com")).toEqual({ identifier: "ada@example.com", channel: "email" });
+    expect(signInIdentifierIn("phone 4155550134 and OTP, password is pw-123456")).toBeNull();
+    expect(signInIdentifierIn("the OTP is 482913")).toBeNull();
+    expect(signInIdentifierIn("either 4155550134 or 4155550199")).toBeNull();
+    expect(signInIdentifierIn("I sign in with Google")).toBeNull();
+    // A provider's sign-in, a PIN, or a code read out is no phone or email to sign in with (review of 1 Dec).
+    expect(signInIdentifierIn("I use Continue with Google, ada@example.com")).toBeNull();
+    expect(signInIdentifierIn("Apple ID ada@example.com")).toBeNull();
+    expect(signInIdentifierIn("the code they sent is 48291357")).toBeNull();
+    expect(signInIdentifierIn("number 9876543210 and my PIN")).toBeNull();
+    expect(signInIdentifierIn("my MPIN")).toBeNull();
+    // Seven digits with no word saying it is a phone is no phone either.
+    expect(signInIdentifierIn("try 5550134")).toBeNull();
+    expect(signInIdentifierIn("my mobile 5550134")).toEqual({ identifier: "5550134", channel: "sms" });
+    // Both given: only words that name one channel and not the other decide; else neither (the person is asked how).
+    expect(signInIdentifierIn("text the code to my phone 4155550134, not ada@example.com")).toEqual({ identifier: "4155550134", channel: "sms" });
+    expect(signInIdentifierIn("text the code to 4155550134, my email is ada@example.com")).toBeNull();
+    expect(signInIdentifierIn("4155550134 ada@example.com")).toBeNull();
   });
 });

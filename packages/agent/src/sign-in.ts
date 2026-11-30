@@ -490,6 +490,33 @@ export function signInHowQuestion(site: string, a: SignInSeen): string {
  * The person's words for how they sign in, as the run may see them: never a password or code, so anything after
  * "password", "PIN", "OTP" or "code", a run of four or more digits and a word mixing letters and digits are hidden; clipped.
  */
+/**
+ * The phone number or email address a person gave in their own words for a sign-in ("use my number 98765 43210 and an
+ * OTP"), as the identifier of a sign-in by one-time code, or null: none given, both given with nothing saying which, or
+ * a password spoken of (that is no code sign-in). 1 Dec: on sign-in pages whose ways could not be read, people answered
+ * the question in words with their number; the number was hidden from the run as it should be, so the run asked for it
+ * again on a form (3 asks for one sign-in, 2 of 3 such runs since 26 Nov). Taken as the identifier instead, it is typed as
+ * a placeholder like one given on the form, and never asked for again.
+ */
+export function signInIdentifierIn(text: string): { identifier: string; channel: "sms" | "email" } | null {
+  // A password, a PIN or an authenticator is no code sign-in; nor is a provider's sign-in ("Continue with Google").
+  if (/\b(?:password|passcode|pwd|m?pin|authenticator|totp)\b/i.test(text)) return null;
+  if (/\b(?:google|apple|facebook|microsoft|github|sso|outlook|yahoo|linkedin|twitter)\b/i.test(text)) return null;
+  const email = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/.exec(text)?.[0] ?? null;
+  // A phone number: said to be one, or written as one (a leading "+", ten digits or more); never digits given as a
+  // code's value ("the code they sent is 48291357"; "text the code to my phone 4155550134" is a phone).
+  const phones = [...text.matchAll(/\+?\d[\d\s().-]{5,}\d/g)]
+    .filter((m) => !/\b(?:code|otp|one[- ]time|verification)\b(?:\s+[\w'’]+){0,3}?\s*(?:is|was|:|=)\s*$/i.test(text.slice(0, m.index)))
+    .map((m) => m[0].trim())
+    .filter(looksLikePhone)
+    .filter((p) => p.startsWith("+") || p.replace(/\D/g, "").length >= 10 || /\b(?:phone|mobile|number|cell|sms|text|whatsapp)\b/i.test(text));
+  const phone = phones.length === 1 ? phones[0]! : null;
+  if (phone && email) return /\b(?:e-?mail|inbox)\b/i.test(text) && !/\b(?:sms|text|phone|mobile)\b/i.test(text) ? { identifier: email, channel: "email" } : /\b(?:sms|text|phone|mobile)\b/i.test(text) && !/\be-?mail\b/i.test(text) ? { identifier: phone, channel: "sms" } : null;
+  if (phone) return { identifier: phone, channel: "sms" };
+  if (email) return { identifier: email, channel: "email" };
+  return null;
+}
+
 export function signInHowWords(text: string): string {
   return text
     .replace(/\b(password|passcode|pwd|pin|otp|code)\b(\s*(is|=|:))?\s+(?!(and|or|to|by|via|from|on|in|with|sent|texted)\b)\S+/gi, "$1 [hidden]")

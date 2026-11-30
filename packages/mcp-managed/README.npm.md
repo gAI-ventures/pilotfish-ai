@@ -416,7 +416,9 @@ Every job reply starts with one status word on its own line:
 | `RUNNING` / `QUEUED` | Still going, or waiting for a free browser. |
 | `ERROR <code>` | The call was refused: `ERROR <code>: <message>`, the figures that matter, and a `Docs:` link when a person has to act (add credits, ask an admin, switch project). |
 
-Labelled lines follow (`Result:`, `Done:`, `Not done:`, `Why it stopped:`, `Job: <id> · N steps`). A finished job then
+Labelled lines follow (`Result:`, `Done:`, `Not done:`, `Why it stopped:`, `Job: <id> · N steps`). A choice the task left
+open that the run made itself (which size, brand or variant) is listed under `Picked for you (change any with follow_up):`,
+and where the answer's numbers were read under `Sources:` (each page and the numbers found on it). A finished job then
 has a `Cost:` line (only the kinds it spent on: model, residential IP, browser, CAPTCHA), a `Project:` line, and an
 `Identity:` line when it ran as one. The last line is `Next:` only when your agent has something to do, for example
 `Next: follow_up {"id":"job_…","text":"Continue"} picks it up from where it left off.` for a paused job, or
@@ -434,7 +436,9 @@ when the run gave no answer to make JSON from). A schema that cannot be used is 
 already return matching JSON, and one more when that JSON does not fit.
 
 A call returns within 120 s (50 s for a client that takes no progress updates) with `Still running after 120 s; the job
-carries on`, and your agent waits again with `get_job`. A tool call that is cancelled or times out leaves the job running
+carries on` and the plan so far (`Progress: 1 of 3 done`, then each item marked `[x]` done, `[~]` found and being checked,
+`[ ]` open), and your agent waits again with `get_job`. Progress notifications say the same in one line
+(`running · 1 of 3 done · now: <item>`). A tool call that is cancelled or times out leaves the job running
 too: `get_job` (or `list_jobs`, for its id) gets it, and only `cancel_job` stops it.
 
 When every browser is busy, a job says `QUEUED`: it starts by itself as one frees up, each organization taking its turn

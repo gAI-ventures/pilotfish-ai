@@ -117,6 +117,8 @@ class TaskResult(TypedDict, total=False):
     dataError: Dict[str, Any]
     error: str
     report: Dict[str, Any]
+    picks: List[str]
+    sources: List[Dict[str, Any]]
     blocked: Dict[str, Any]
     paused: bool
     next: str

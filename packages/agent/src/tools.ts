@@ -146,6 +146,7 @@ export const ToolInputs = {
     success: z.boolean(),
     result: z.string().describe("The answer the person reads (Markdown): the answer in one sentence, then the details as a short list. Complete: every item the task asked for, with the evidence you saw. Many rows or a long text a read returned in the shape asked for: never type them again. Write {{rows}} in their place for the rows of your latest collect, or {{last_read}} for your latest query, get_text or extract result in full, even where you were shown it cut short."),
     data_json: z.string().optional().describe("Structured output as a JSON string, if the task asked for structured data"),
+    picked: z.array(z.string().max(240)).max(6).optional().describe("Choices the task left open that you made yourself, each \"<what you chose> (<why, a few words>)\": the person sees them and can change one"),
   }),
   ask_user: z.object({
     question: z.string().describe("Only what the person alone can give: a 2FA code, a login, or a choice only they can make. With questions: one short line on what they are for."),

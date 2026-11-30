@@ -3,7 +3,7 @@ import { buildTools, DEFAULT_TOOLS, MAX_STRICT_OPTIONAL, optionalParams, ToolInp
 import { SecretBroker } from "./secrets.js";
 import { DefaultPolicy, isPrivateHost, parseMoney, totalFromText, type PreApproval } from "./policy.js";
 import { hostMatches, InterruptionStats, neverAutomate } from "./interventions.js";
-import { dateTaken, missingPage, nearMisses, proseAnswer, StallTracker, STOPPED_BY, taskLanguage } from "./agent.js";
+import { dateTaken, missingPage, nearMisses, pickedOf, proseAnswer, StallTracker, STOPPED_BY, taskLanguage } from "./agent.js";
 import { challengePolicy, DEFAULT_CHALLENGE_POLICY, vendorClearMs } from "./challenge-policy.js";
 import type { Snapshot, SnapNode } from "@pilotfish/perception";
 
@@ -354,5 +354,20 @@ describe("a real user's flight session (23-24 Nov): dates the site rewrote, the 
     expect(STOPPED_BY.test("I need your delivery area before I can check prices.")).toBe(true);
     expect(STOPPED_BY.test("I could not complete a reliable comparison of the 10 date pairs or verify three cheapest options. No booking or payment was made.")).toBe(false);
     expect(STOPPED_BY.test("no flight results with specific times were reached")).toBe(false);
+  });
+});
+
+describe("done's picked (1 Dec, decide and state)", () => {
+  it("keeps up to six short strings, scrubbed, and nothing else", () => {
+    expect(pickedOf(["Acacia Honey 250 g (the person prefers it)", "  ", 7, "Sea Salt 1 kg"])).toEqual(["Acacia Honey 250 g (the person prefers it)", "Sea Salt 1 kg"]);
+    expect(pickedOf("Acacia")).toEqual([]);
+    expect(pickedOf(undefined)).toEqual([]);
+    expect(pickedOf(Array.from({ length: 9 }, (_, i) => `pick ${i}`))).toHaveLength(6);
+    expect(pickedOf(["call 9876543210 for it"], (t) => t.replace("9876543210", "{{phone}}"))).toEqual(["call {{phone}} for it"]);
+    expect(pickedOf(["x".repeat(400)])[0]!.length).toBe(240);
+  });
+  it("is an optional parameter of done", () => {
+    const shape = (ToolInputs as unknown as { done: { shape: Record<string, { isOptional(): boolean }> } }).done.shape;
+    expect(shape["picked"]!.isOptional()).toBe(true);
   });
 });

@@ -799,6 +799,18 @@ export interface Expectation {
 /** The receipt for an Expectation. */
 export type ExpectStatus = "matched" | "unmet" | "already-held" | "ambiguous";
 
+/** done's `picked`: each a short string, scrubbed, at most six, or [] when it gave none or not a list of strings. */
+export function pickedOf(raw: unknown, scrub: (t: string) => string = (t) => t): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((x): x is string => typeof x === "string" && !!x.trim()).slice(0, 6).map((x) => scrub(x.replace(/\s+/g, " ").trim()).slice(0, 240));
+}
+
+/** One plan item of the live checklist (`checklist` events): its words and where it stands. */
+export interface ChecklistItem {
+  text: string;
+  status: "open" | "found" | "done" | "blocked" | "not_offered";
+}
+
 export type StepEvent =
   | { type: "thinking"; text: string }
   | { type: "text"; text: string }
@@ -830,7 +842,7 @@ export type StepEvent =
       /** Attempts the SDK retried (a 429, a 5xx, a dropped connection). */
       retries?: number;
     }
-  | { type: "done"; success: boolean; result: string; data?: Record<string, unknown> }
+  | { type: "done"; success: boolean; result: string; data?: Record<string, unknown>; picked?: string[] }
   | { type: "escalate"; from: string; to: string; reason: string }
   | {
       type: "interruption";
@@ -856,6 +868,17 @@ export type StepEvent =
   | { type: "action"; name: ToolName; input: Record<string, unknown>; target?: TargetDesc; urlBefore: string; urlAfter: string; evidence?: ActionEvidence }
   /** A site answered the same failure message `times` times after reloads or redone steps; the model was told to stop retrying it. */
   | { type: "repeated_failure"; site: string; text: string; times: number }
+  /**
+   * The run's plan items as they stand (the orchestrator's run record), sent when one changes: the live checklist the
+   * app and the managed MCP show while the run works. `found`: a value the run noted answers the item, not yet checked.
+   */
+  | { type: "checklist"; items: ChecklistItem[] }
+  /**
+   * How many times each of the harness's own notes to the model fired in a leg (`Agent.fire`): sent when the leg ends,
+   * so which notes fire and what follows them can be measured, and a note that never fires or never helps cut (LifeOS's
+   * audit of its nudges: a gate that never fires is presumed theater until data says otherwise).
+   */
+  | { type: "notes"; counts: Record<string, number> }
   /** A final step checked against the person's words before it was taken, again after their yes, or its result after (precommit.ts). */
   | PrecommitEvent;
 
@@ -939,6 +962,8 @@ export interface AgentResult {
    */
   own?: string;
   data?: Record<string, unknown>;
+  /** Choices the task left open that the executor made itself (done's `picked`, scrubbed): shown to the person to change. */
+  picked?: string[];
   steps: number;
   usage: { input: number; output: number; cacheRead: number; cacheWrite: number };
   /** Why the loop ended if not via done(). */
@@ -1268,9 +1293,9 @@ export function uncheckedFor(answer: string, unmet: readonly string[]): string |
   }
   return null;
 }
-/** How recent the person's last answer must be for a choice left to them to be asked in the run (`askPersonNote`). */
+/** How recent the person's last answer had to be for a choice left to them to be asked in the run (before 1 Dec). */
 export const ASK_WINDOW_MS = 10 * 60_000;
-/** Steps a leg must have left to ask the person a choice and act on it (`askPersonNote`). */
+/** Steps a leg must have left to make a choice its result left open and act on it (`askPersonNote`). */
 export const ASK_STEPS = 4;
 /**
  * A result that leaves the person a decision: a choice between things ("choose whether to add", "which you prefer"), an
@@ -1445,7 +1470,7 @@ interface ToolOutcome {
    */
   snapshot?: string;
   /** Set when the tool was `done`. */
-  done?: { success: boolean; result: string; own?: string; data?: Record<string, unknown> };
+  done?: { success: boolean; result: string; own?: string; data?: Record<string, unknown>; picked?: string[] };
   /**
    * Stop the rest of this turn's batch without counting as a failed action: a question that never reached the
    * person (the calls after it may assume their answer).
@@ -1841,6 +1866,21 @@ export class Agent {
   private callInput: Record<string, unknown> = {};
   /** Where the run's actions ended and what they set: the loop and budget stall rules read it. */
   private readonly stalls = new StallTracker();
+  /** The harness's notes to the model that fired in this leg, by kind (`fire`, sent as a `notes` event when it ends). */
+  private readonly fired = new Map<string, number>();
+  private fire(kind: string): void {
+    this.fired.set(kind, (this.fired.get(kind) ?? 0) + 1);
+  }
+  /** A give-up sent back (once each): the unchecked options, the person's choice, or keep going; "" to take it. */
+  private sendBack(input: Record<string, unknown>): string {
+    const u = this.uncheckedNote(input);
+    if (u) return this.fire("unchecked_options"), u;
+    const a = this.askPersonNote(input);
+    if (a) return this.fire("decide"), a;
+    const k = this.keepGoingNote(input);
+    if (k) return this.fire("keep_going"), k;
+    return "";
+  }
   /** The budget stall found the run still making progress and gave it 10 more steps (once). */
   private budgetExtended = false;
   /** Steps given back this run for steps that only waited on the person (`PERSON_STEPS_BACK`). */
@@ -2225,10 +2265,10 @@ export class Agent {
    */
   /**
    * The note sending back a done(success=false) whose result leaves the person a choice (`LEAVES_CHOICE`: "choose whether
-   * to add…", "do you want me to…", "needs your approval"), or "" to take it: once a run, when the person answered a
-   * question in it within `ASK_WINDOW_MS` (they are there) and the leg has `ASK_STEPS` left to ask and act. 28 Nov, a cart
-   * run: the person answered four questions, then the run ended partly done with "choose whether to add one of the plain
-   * packs above" in its report, a question it could have asked them while the cart was open.
+   * to add…", "do you want me to…", "needs your approval"), or "" to take it (`askPersonNote`): once a run, when the leg
+   * has `ASK_STEPS` left to act, it is told to make the choice itself when the person can undo it and say what it picked,
+   * leaving to them only one that pays, books, sends or deletes (1 Dec, decide and state). 28 Nov, a cart run ended partly
+   * done with "choose whether to add one of the plain packs above" in its report.
    */
   private uncheckedNote(input: Record<string, unknown>): string {
     if (input["success"] !== false || this.shared.optionsSent) return "";
@@ -2242,18 +2282,24 @@ export class Agent {
 
   private askPersonNote(input: Record<string, unknown>): string {
     if (input["success"] !== false || this.shared.askSent) return "";
-    if (!this.shared.answeredAt || Date.now() - this.shared.answeredAt > ASK_WINDOW_MS) return "";
     const left = Math.min((this.opts.maxSteps ?? 50) + (this.budgetExtended ? 10 : 0), this.stepCap) - this.liveStep;
     if (!(left >= ASK_STEPS)) return "";
     const said = String(input["result"] ?? "");
     const m = LEAVES_CHOICE.exec(said);
     if (!m) return "";
+    // The person answered a question in this run lately: they are there to be asked.
+    const present = !!this.shared.answeredAt && Date.now() - this.shared.answeredAt <= ASK_WINDOW_MS;
+    // Ask mode "manual": the person makes the choices, so a choice left open is asked (when they are there), never made.
+    if (this.opts.askMode === "manual" && !present) return "";
     this.shared.askSent = true;
     // The sentence that leaves the choice, as the model wrote it (scrubbed, short).
     const from = Math.max(said.lastIndexOf("\n", m.index), said.lastIndexOf(". ", m.index)) + 1;
     const end = said.slice(m.index).search(/[.?!\n]/);
     const line = this.secrets.scrub(said.slice(from, end < 0 ? undefined : m.index + end + 1).trim()).slice(0, 240);
-    return `Not yet: the person answered your questions in this run, so they are there, and your result leaves them a choice ("${line}"). Ask it now, before ending: ask_user with \`questions\`, the choice as one question whose options are the real alternatives (each with what you found: its name, size, price, and what could not be checked) plus leaving it out. Then do what they answer and finish. If they give no answer, call done(success=false) again as you had it; that ends the run.`;
+    const ask = `ask_user with \`questions\`, the choice as one question whose options are the real alternatives (each with what you found: its name, size, price, and what could not be checked) plus leaving it out. Then do what they answer and finish. If they give no answer, call done(success=false) again as you had it; that ends the run.`;
+    if (this.opts.askMode === "manual") return `Not yet: the person answered your questions in this run, so they are there, and your result leaves them a choice ("${line}"). Ask it now, before ending: ${ask}`;
+    // Decide, then say what was decided (1 Dec, the user's call): a pick the person can undo is made, not asked.
+    return `Not yet: your result leaves the person a choice ("${line}"). Make it yourself when they can undo it (what goes in a cart or list, which variant, size or brand, a substitute for one that is out of stock): take the first option the page shows that meets the task's words (or the one the person is known to prefer), without searching or comparing further just to choose, do it, and finish, giving it in done's picked and saying it in your result. A choice that pays, books, sends or deletes, one no option meets the task's words for, or one among several of the person's saved entries that fit equally is theirs: ${present ? ask : "call done(success=false) again as you had it."}`;
   }
 
   private keepGoingNote(input: Record<string, unknown>): string {
@@ -2422,6 +2468,7 @@ export class Agent {
           if (TOOL_MARKUP.test(text)) {
             if (this.recentActions.at(-1) === "__markup__") return done({ success: false, result: narration(text) || "No result reported.", steps: step, stopReason: "error", error: "Model wrote tool calls as text" });
             this.recentActions.push("__markup__");
+            this.fire("tool_markup");
             messages.push({ role: "user", content: [{ type: "text", text: "Your last turn wrote tool calls out as text, so none of them ran. Make each call as a tool call, one action at a time." }] });
             continue;
           }
@@ -2434,7 +2481,7 @@ export class Agent {
             // any flights on those dates" skipped both (27 Nov review).
             const success = !proseGaveUp(result);
             if (!success) {
-              const keepGoing = this.uncheckedNote({ success: false, result }) || this.askPersonNote({ success: false, result }) || this.keepGoingNote({ success: false, result });
+              const keepGoing = this.sendBack({ success: false, result });
               if (keepGoing) {
                 messages.push({ role: "user", content: [{ type: "text", text: keepGoing }] });
                 continue;
@@ -2443,6 +2490,7 @@ export class Agent {
             this.opts.onStep?.({ type: "done", success, result });
             return done({ success, result, steps: step, stopReason: "done" });
           }
+          this.fire("call_done");
           messages.push({ role: "user", content: [{ type: "text", text: "If the task is finished, call `done` with the result. Otherwise continue with the next tool call." }] });
           if (this.recentActions.at(-1) === "__prose__") {
             return done({ success: false, result: text || "No result reported.", steps: step, stopReason: "error", error: "Model stopped without calling done()" });
@@ -2455,6 +2503,7 @@ export class Agent {
           // turn came back cut off until the time or the spend ran out (27 Nov review). The second says how to answer short;
           // past CUT_OFFS in a row the leg ends with what it has, for the check to judge.
           cutOffs++;
+          this.fire("cut_off");
           if (cutOffs > CUT_OFFS) return done({ success: false, result: "The model's replies were cut off at the output limit several times in a row.", steps: step, stopReason: "error", error: "Replies cut off at the output limit" });
           messages.push({ role: "user", content: [{ type: "text", text: cutOffs >= 2 ? "Your turns keep getting cut off at the output limit. Keep the next one short: one tool call, a short answer. In done, put {{rows}} or {{last_read}} where a long list you read belongs instead of typing it out." : "Your previous turn was cut off. Continue with a shorter response." }] });
           continue;
@@ -2569,6 +2618,8 @@ export class Agent {
         const deliver = record.deliver(turn);
         const tail = [record.tail(turn), deliver ? DELIVER_NOW : ""].filter(Boolean).join("\n\n");
         if (tail) results[lastIdx]!.content = joinContent(results[lastIdx]!.content, tail);
+        if (deliver) this.fire("deliver_now");
+        else if (tail) this.fire("recitation");
         if (deliver) {
           this.delivering = true;
           this.wrapUpGiven = true;
@@ -2586,7 +2637,7 @@ export class Agent {
       if (doneOutcome) {
         const { own, ...shown } = doneOutcome;
         this.opts.onStep?.({ type: "done", ...shown });
-        return done({ success: doneOutcome.success, result: doneOutcome.result, ...(own !== undefined ? { own } : {}), data: doneOutcome.data, steps: step, stopReason: "done" });
+        return done({ success: doneOutcome.success, result: doneOutcome.result, ...(own !== undefined ? { own } : {}), data: doneOutcome.data, ...(doneOutcome.picked ? { picked: doneOutcome.picked } : {}), steps: step, stopReason: "done" });
       }
       // The delivery turn passed with no answer: the leg ends here, as at its step limit (the end check writes the answer).
       if (this.delivered) return done({ success: false, result: `Stopped after ${step} steps without calling done().`, steps: step, stopReason: "max_steps" });
@@ -2598,7 +2649,10 @@ export class Agent {
       const repeated = this.lastSnapshot && this.lastSnapshot !== this.turnSnapshot ? await this.failureNudge(turnLoaded, turnRetried) : null;
       // Both when both fire: the failure note was marked told when it was made, and dropped for the loop's it was never
       // given again (the third reload of a failing page, the case it exists for: 27 Nov review).
-      const nudge = [this.loopNudge(), repeated].filter((n): n is string => !!n).join(" ") || null;
+      const looped = this.loopNudge();
+      if (looped) this.fire("loop");
+      if (repeated) this.fire("repeated_failure");
+      const nudge = [looped, repeated].filter((n): n is string => !!n).join(" ") || null;
       let directive = nudge ?? "";
       // Stalls hand the same conversation to a stronger model (once per kind of stall). The budget
       // is the run's, not a capped leg's: a 4-step check-up leg is past 60% of its cap after two
@@ -2630,10 +2684,12 @@ export class Agent {
           // The nudge that made the stall goes with the hand-off: the fresh conversation would otherwise never hear it.
           // So does a soft block on the page it stalled on (the site refusing that page's own data): the progress summary
           // may read its empty content as a setting still to find.
+          this.fire("stall_climb");
           await this.restart(to.model, to.effort, to.handoff, [nudge, this.softBlockNow(), "A stronger model now drives this session: reconsider the approach from the evidence so far instead of repeating what did not work."].filter(Boolean).join("\n\n"), stall);
           directive = "";
         } else if (to && to.model !== this.model) {
           this.setModel(to.model, to.effort, stall);
+          this.fire("stall_climb");
           directive = [nudge, this.softBlockNow(), "A stronger model now drives this session. Reconsider the approach from the evidence so far instead of repeating what did not work."].filter(Boolean).join("\n\n");
         }
       }
@@ -2642,6 +2698,7 @@ export class Agent {
       // blocks it, or asks the one thing that would unblock it.
       if (stall === "budget" && !this.stuckSaid && this.model === modelBefore) {
         this.stuckSaid = true;
+        this.fire("stuck");
         directive = [directive, STUCK_NOTE, this.softBlockNow()].filter(Boolean).join("\n\n");
       }
       // One system message at most, last in the array: the API takes one only right before an
@@ -2653,6 +2710,7 @@ export class Agent {
       if (left > 0 && left <= WRAP_UP_STEPS && maxSteps - legStart >= 10 && !this.delivering && (!wrapUpAt || (left === 1 && wrapUpAt > 1))) {
         wrapUpAt = left;
         this.wrapUpGiven = true;
+        this.fire("wrap_up");
         directive = [directive, wrapUpNote(left)].filter(Boolean).join("\n\n");
       }
       if (directive) messages.push({ role: "system", content: directive });
@@ -3336,6 +3394,11 @@ export class Agent {
   }
 
   private finish(partial: Omit<AgentResult, "usage">): AgentResult {
+    // The notes this leg fired, once, as the leg ends (a later leg of the same agent counts its own).
+    if (this.fired.size) {
+      this.opts.onStep?.({ type: "notes", counts: Object.fromEntries(this.fired) });
+      this.fired.clear();
+    }
     return { ...partial, usage: { ...this.usage } };
   }
 
@@ -3619,7 +3682,9 @@ export class Agent {
     const text = serializeSnapshot(snap, { maxChars, previous, interactiveOnly, rootRef, ...(this.opts.snapshotMoreHint ? { moreHint: this.opts.snapshotMoreHint } : {}), ...(this.opts.compactSnapshots ? { compactAttrs: true, compactMarkup: true, ...(this.opts.roleTags ? { roleTags: true } : {}) } : {}), ...(this.opts.screenOnly && !wholePage ? { screenOnly: true } : {}), ...(this.opts.sameNameNotes ? { sameNames: true } : {}) });
     if (!wholePage && !interactiveOnly && !rootRef) this.obsBase = { url: snap.url, text, uses: 0, fresh: true };
     const tabs = this.tabHeader();
-    const noted = `${this.languageNote(snap)}${await this.withLoadNote(text)}`;
+    const lang = this.languageNote(snap);
+    if (lang) this.fire("language");
+    const noted = `${lang}${await this.withLoadNote(text)}`;
     // The plain read through act(), in parts (ActOutcome.read), printed as readView() says.
     if (record && !wholePage && !interactiveOnly && !rootRef && maxChars === (this.opts.snapshotMaxChars ?? 24_000))
       this.readRendered = {
@@ -4242,6 +4307,7 @@ export class Agent {
       return null;
     }
     this.place.held++;
+    this.fire("place_gate");
     return (
       "Not yet: this site works by place, and its delivery address or location is not set for this run. Set it first, then search: " +
       "the place the task or the earlier turns of the session name comes first (once signed in, the site's saved address that matches it; else set as the site's location); " +
@@ -5490,7 +5556,7 @@ export class Agent {
           // Giving up with most of the leg's steps unused and nothing named that stopped it: sent back once to carry on.
           // Options named and never opened: opened first; then a choice left to the person while they are there, asked
           // now; each once a run, before the rest.
-          const keepGoing = this.uncheckedNote(input) || this.askPersonNote(input) || this.keepGoingNote(input);
+          const keepGoing = this.sendBack(input);
           if (keepGoing) return refusal(keepGoing);
           // A pay step still under way: what its page says now is its outcome (reported once).
           if (this.payFlow()) {
@@ -5521,7 +5587,7 @@ export class Agent {
             isError: false,
             summary: `done success=${input["success"]}`,
             content: "Task finished.",
-            done: { success: input["success"] === true, result, ...(result !== written ? { own: written.split(ROWS).join("").split(LAST_READ).join("") } : {}), data },
+            done: { success: input["success"] === true, result, ...(result !== written ? { own: written.split(ROWS).join("").split(LAST_READ).join("") } : {}), data, ...(pickedOf(input["picked"], (t) => this.secrets.scrub(t)).length ? { picked: pickedOf(input["picked"], (t) => this.secrets.scrub(t)) } : {}) },
           };
         }
       }
@@ -5778,6 +5844,7 @@ export class Agent {
       const empty = this.emptyNoted.has(this.page.url) || !mayShowEmpty(after) ? "" : await this.page.main.evaluate<string>(EMPTY_RESULTS_JS, { timeoutMs: 1_000 }).catch(() => "");
       if (empty) {
         this.emptyNoted.add(this.page.url);
+        this.fire("empty_results");
         tabNotes.push(`(The page says "${empty.slice(0, 100)}". A filter, date range or exact wording can be what leaves nothing: before reporting none, check with a broader search or fewer filters.)`);
       }
     }
@@ -6847,6 +6914,7 @@ export class Agent {
     const fresh = (await this.page.dataRefusals()).filter((r) => !this.softTold.has(softKey(doc, r)));
     if (!fresh.length) return { note: "" };
     for (const r of fresh) this.softTold.add(softKey(doc, r));
+    if (fresh.length) this.fire("soft_block");
     const host = safeHost(this.page.url);
     const site = siteOf(host);
     const r = fresh.find((x) => BOT_MANAGERS.test(x.vendor ?? "")) ?? fresh.find((x) => x.vendor) ?? fresh[0]!;

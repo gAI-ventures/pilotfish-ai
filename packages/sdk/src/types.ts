@@ -163,6 +163,10 @@ export interface TaskResult {
   /** A failed task's error: its code, a colon, what happened. */
   error?: string;
   report?: Record<string, unknown>;
+  /** Choices the task left open that the run made itself and says in its answer (nobody was asked). */
+  picks?: string[];
+  /** Where the numbers the answer states were read: each page and the numbers found there. */
+  sources?: Array<{ url: string; values: string[] }>;
   blocked?: { category?: string; [key: string]: unknown };
   paused?: boolean;
   next?: string;
