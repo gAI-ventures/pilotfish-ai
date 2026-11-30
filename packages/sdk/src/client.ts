@@ -20,6 +20,7 @@ import type {
   Task,
   TaskEvent,
   TaskRequest,
+  TaskSource,
   TaskStatus,
   Usage,
 } from "./types.js";
@@ -194,14 +195,14 @@ export class Tasks {
     }
   }
 
-  /** Your tasks, newest first (a key: the tasks it started). One page; `iterate` walks them all. */
-  async list(o: { status?: TaskStatus; limit?: number; cursor?: string; project?: string; identity?: string } = {}): Promise<Page<Task>> {
+  /** Your tasks, newest first (a key: the tasks it started), optionally only those started one way (`source`). One page; `iterate` walks them all. */
+  async list(o: { status?: TaskStatus; source?: TaskSource; limit?: number; cursor?: string; project?: string; identity?: string } = {}): Promise<Page<Task>> {
     const r = await this.c.request<{ jobs: Task[]; nextCursor: string | null }>("GET", "/jobs", { query: { mine: 1, ...o } });
     return { items: r.jobs, nextCursor: r.nextCursor };
   }
 
   /** Every task, page after page. */
-  async *iterate(o: { status?: TaskStatus; limit?: number; project?: string; identity?: string } = {}): AsyncGenerator<Task> {
+  async *iterate(o: { status?: TaskStatus; source?: TaskSource; limit?: number; project?: string; identity?: string } = {}): AsyncGenerator<Task> {
     let cursor: string | undefined;
     do {
       const page = await this.list({ ...o, ...(cursor ? { cursor } : {}) });

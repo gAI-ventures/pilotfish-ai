@@ -131,6 +131,13 @@ describe("Pilotfish (hosted client)", () => {
     expect(b.calls[0]!.body).toEqual({ tasks: ["a", { task: "b", region: "us" }] });
   });
 
+  it("lists the tasks started one way, each with its source", async () => {
+    const s = scripted([() => json({ jobs: [job({ source: "sdk_ts" })], nextCursor: null })]);
+    const page = await s.client().tasks.list({ source: "sdk_ts", limit: 5 });
+    expect(page.items.map((t) => t.source)).toEqual(["sdk_ts"]);
+    expect(["source", "mine", "limit"].map((k) => s.calls[0]!.url.searchParams.get(k))).toEqual(["sdk_ts", "1", "5"]);
+  });
+
   it("downloads a file with its name and type", async () => {
     const s = scripted([() => new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="r_sum_.pdf"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf` } })]);
     const f = await s.client().tasks.downloadFile("job_1", "file_1");

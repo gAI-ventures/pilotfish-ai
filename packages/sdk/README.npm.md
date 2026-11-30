@@ -75,6 +75,8 @@ await pf.tasks.run({ task: "Compare the three cheapest 65-inch TVs on example.co
 
 Also: `get`, `list` (one page) and `iterate` (all pages), `events`, `pause` / `resume` (take the browser and hand it
 back), `rerun`, `thread` (the whole session), `files` and `downloadFile`, `frames`, `replayMp4`, `deleteSession`.
+Each task has `source`, how it was started: `sdk_ts` for this SDK's, `sdk_python`, `api`, `app`, `mcp`, `schedule`,
+`batch`, or `unknown` for one from before pilotfish recorded it; `list({ source })` lists only those.
 
 ### Structured output
 

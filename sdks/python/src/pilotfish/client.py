@@ -188,16 +188,17 @@ class Tasks:
                 raise WaitTimeoutError(f"Task {id} is still {t.get('status')}: it carries on; wait again or cancel it.")
             _sleep(poll_interval)
 
-    def list(self, *, status: Optional[str] = None, limit: Optional[int] = None, cursor: Optional[str] = None, project: Optional[str] = None, identity: Optional[str] = None) -> Page[Task]:
-        """Your tasks, newest first (a key: the tasks it started). One page; ``iterate`` walks them all."""
-        r = self._c.request("GET", "/jobs", query={"mine": 1, "status": status, "limit": limit, "cursor": cursor, "project": project, "identity": identity})
+    def list(self, *, status: Optional[str] = None, limit: Optional[int] = None, cursor: Optional[str] = None, project: Optional[str] = None, identity: Optional[str] = None, source: Optional[str] = None) -> Page[Task]:
+        """Your tasks, newest first (a key: the tasks it started), optionally only those started one way (``source``).
+        One page; ``iterate`` walks them all."""
+        r = self._c.request("GET", "/jobs", query={"mine": 1, "status": status, "limit": limit, "cursor": cursor, "project": project, "identity": identity, "source": source})
         return Page(r["jobs"], r.get("nextCursor"))
 
-    def iterate(self, *, status: Optional[str] = None, limit: Optional[int] = None, project: Optional[str] = None, identity: Optional[str] = None) -> Iterator[Task]:
+    def iterate(self, *, status: Optional[str] = None, limit: Optional[int] = None, project: Optional[str] = None, identity: Optional[str] = None, source: Optional[str] = None) -> Iterator[Task]:
         """Every task, page after page."""
         cursor: Optional[str] = None
         while True:
-            page = self.list(status=status, limit=limit, cursor=cursor, project=project, identity=identity)
+            page = self.list(status=status, limit=limit, cursor=cursor, project=project, identity=identity, source=source)
             yield from page.items
             cursor = page.next_cursor
             if not cursor:
@@ -534,14 +535,14 @@ class AsyncTasks:
                 raise WaitTimeoutError(f"Task {id} is still {t.get('status')}: it carries on; wait again or cancel it.")
             await _asleep(poll_interval)
 
-    async def list(self, *, status: Optional[str] = None, limit: Optional[int] = None, cursor: Optional[str] = None, project: Optional[str] = None, identity: Optional[str] = None) -> Page[Task]:
-        r = await self._c.request("GET", "/jobs", query={"mine": 1, "status": status, "limit": limit, "cursor": cursor, "project": project, "identity": identity})
+    async def list(self, *, status: Optional[str] = None, limit: Optional[int] = None, cursor: Optional[str] = None, project: Optional[str] = None, identity: Optional[str] = None, source: Optional[str] = None) -> Page[Task]:
+        r = await self._c.request("GET", "/jobs", query={"mine": 1, "status": status, "limit": limit, "cursor": cursor, "project": project, "identity": identity, "source": source})
         return Page(r["jobs"], r.get("nextCursor"))
 
-    async def iterate(self, *, status: Optional[str] = None, limit: Optional[int] = None, project: Optional[str] = None, identity: Optional[str] = None) -> AsyncIterator[Task]:
+    async def iterate(self, *, status: Optional[str] = None, limit: Optional[int] = None, project: Optional[str] = None, identity: Optional[str] = None, source: Optional[str] = None) -> AsyncIterator[Task]:
         cursor: Optional[str] = None
         while True:
-            page = await self.list(status=status, limit=limit, cursor=cursor, project=project, identity=identity)
+            page = await self.list(status=status, limit=limit, cursor=cursor, project=project, identity=identity, source=source)
             for t in page.items:
                 yield t
             cursor = page.next_cursor

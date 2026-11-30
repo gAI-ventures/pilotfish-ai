@@ -77,6 +77,11 @@ export interface TaskRequest {
 }
 
 export type TaskStatus = "queued" | "running" | "needs_input" | "done" | "failed" | "cancelled";
+/**
+ * How a task was started: the web app, the REST API, this SDK (`sdk_ts`) or the Python one (`sdk_python`), the managed
+ * MCP, a schedule or a batch; `unknown` for a task from before pilotfish recorded it (11 Nov 2026).
+ */
+export type TaskSource = "app" | "api" | "sdk_ts" | "sdk_python" | "mcp" | "schedule" | "batch" | "unknown";
 
 /**
  * The ways a sign-in page can offer, as `Question.signIn.ways` lists them (the API's own list, kept equal to it by the
@@ -187,6 +192,8 @@ export interface Task {
   finishedAt: number | null;
   project?: string;
   identity?: string;
+  /** How it was started (`sdk_ts` for this SDK's); absent from an older server. */
+  source?: TaskSource;
   /** A paused task (out of its per-task spend, a question unanswered): `next` says how to carry on. */
   paused?: boolean;
   /** What to do next: `continue` (follow up), `answer`, `sign_in`, `retry_region`. */

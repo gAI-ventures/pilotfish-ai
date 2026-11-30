@@ -360,6 +360,15 @@ def test_lists_return_pages(mode: str) -> None:
 
 
 @pytest.mark.parametrize("mode", MODES)
+def test_lists_tasks_started_one_way(mode: str) -> None:
+    s = scripted(js({"jobs": [{"id": "job_1", "source": "sdk_python"}], "nextCursor": None}))
+    page = resolve(s.client(mode).tasks.list(source="sdk_python", limit=5))
+    assert [t["source"] for t in page] == ["sdk_python"]
+    params = s.calls[0].url.params
+    assert (params.get("source"), params.get("mine"), params.get("limit")) == ("sdk_python", "1", "5")
+
+
+@pytest.mark.parametrize("mode", MODES)
 def test_downloads_a_file_with_its_name_and_type(mode: str) -> None:
     s = scripted(
         raw(b"\x01\x02\x03", headers={"content-type": "application/pdf", "content-disposition": "attachment; filename=\"r_sum_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"}),

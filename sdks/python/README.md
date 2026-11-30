@@ -65,8 +65,10 @@ done = pf.tasks.wait(t["id"])               # until it ends, or waits on a quest
 - `tasks.run(task, **fields)` starts a task and waits; `tasks.wait(id, timeout=1800, poll_interval=2)` returns when
   the task ends or asks a question (`return_on_question=False` waits for the end). A wait that times out raises
   `WaitTimeoutError`; the task carries on.
-- `tasks.get(id)`, `tasks.list(status=, limit=, cursor=, project=, identity=)` (one page: `.items`, `.next_cursor`),
-  `tasks.iterate(...)` (every task, page after page), `tasks.events(id, after=None)`.
+- `tasks.get(id)`, `tasks.list(status=, limit=, cursor=, project=, identity=, source=)` (one page: `.items`,
+  `.next_cursor`), `tasks.iterate(...)` (every task, page after page), `tasks.events(id, after=None)`. Each task has
+  `source`, how it was started: `sdk_python` for this SDK's, `sdk_ts`, `api`, `app`, `mcp`, `schedule`, `batch`, or
+  `unknown` for a task from before pilotfish recorded it; `source=` lists only those.
 - `tasks.follow_up(id, "now add the chair")` gives the next instruction in the same session: the same browser while
   it is kept, the same sign-ins, what earlier turns found.
 - `tasks.continue_(id)` carries a paused task on (`paused: True`, `next: "continue"`), as the app's Continue does.

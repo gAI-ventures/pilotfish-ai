@@ -9,6 +9,9 @@ from __future__ import annotations
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 TaskStatus = Literal["queued", "running", "needs_input", "done", "failed", "cancelled"]
+# How a task was started: the web app, the REST API, the TypeScript SDK or this one (``sdk_python``), the managed MCP,
+# a schedule or a batch; ``unknown`` for a task from before pilotfish recorded it (11 Nov 2026).
+TaskSource = Literal["app", "api", "sdk_ts", "sdk_python", "mcp", "schedule", "batch", "unknown"]
 BatchStatus = Literal["running", "done", "cancelled", "stopped"]
 
 
@@ -142,6 +145,7 @@ class Task(TypedDict, total=False):
     finishedAt: Optional[int]
     project: str
     identity: str
+    source: TaskSource
     paused: bool
     next: Literal["continue", "answer", "sign_in", "retry_region"]
     url: str
