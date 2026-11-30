@@ -52,7 +52,7 @@ import { guardedView, SecretBroker, scrubDeep, type SecretSpec } from "./secrets
 import { DefaultPolicy, gateLabel, isReloadKey, isSubmitKey, onlyAmountIn, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision } from "./policy.js";
 import { carryChecked, checkedOnSite, commitKindOf, pressLed, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CheckedOnSite, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
 import { NOT_NOW } from "./pay-methods.js";
-import { cardField, isPayPlaceholder, payChoices, payFieldRefusal, payWays, pickNote, qrNode, readPayStage, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
+import { cardField, isPayPlaceholder, payChoices, payFieldRefusal, payWays, pickNote, qrNode, readPayStage, unofferedNote, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_FAST } from "./prompt.js";
 import { TabManager } from "./tabs.js";
 import { challengePolicy, MIN_POLL_MS, vendorClearMs, type ChallengePolicyOptions } from "./challenge-policy.js";
@@ -8801,10 +8801,13 @@ export class Agent {
     const ways = payWays(nodes);
     const saved = this.opts.payMethods ? [...(await Promise.resolve(this.opts.payMethods()).catch(() => [] as SavedPayMethod[]))] : [];
     const ch = payChoices(ways, saved, words, { upiEntry: !!upiField(nodes), cardEntry: !!cardField(nodes) });
-    const amount = target ? parseMoney(target)?.text : undefined;
+    const onButton = target ? parseMoney(target)?.text : undefined;
     // A step the policy reads as paying with no way to pay on its page and no amount on it ("Buy now" on a product page,
     // before the checkout): no payment card; the approval stays the plain one, and the way is asked where it is paid.
-    if (!ch.options.length && !ch.allowNew.upi && !amount) return { kind: "none" };
+    if (!ch.options.length && !ch.allowNew.upi && !onButton) return { kind: "none" };
+    // The amount the card shows: the button's, else the page's labelled total (30 Nov, live: "Pay 187" with its ₹ drawn
+    // as an icon, under "6 items, Total: ₹187", gave a card with no amount).
+    const amount = onButton ?? totalFromText(await this.bodyText().catch(() => ""))?.text;
     const many = ch.options.length + (ch.allowNew.upi ? 1 : 0) >= 2;
     const ask = needsYes || (!ch.named && !ch.namedUpi && (many || ch.narrowed));
     if (!ask) {
@@ -8816,8 +8819,10 @@ export class Agent {
     const failed = this.shared.pay?.site === site ? undefined : this.payFailedOn.get(site);
     this.payFailedOn.delete(site);
     const options = ch.options.map((o) => ({ ...o }));
+    // A way their words name that the page does not offer is said on the card, not left for them to notice.
+    const note = unofferedNote(words, options, site);
     const answer = this.opts.askPay
-      ? await this.opts.askPay({ stage: "method", site, ...(amount ? { amount } : {}), options, ...(Object.keys(ch.allowNew).length ? { allowNew: ch.allowNew } : {}), ...(failed ? { failed } : {}) })
+      ? await this.opts.askPay({ stage: "method", site, ...(amount ? { amount } : {}), options, ...(Object.keys(ch.allowNew).length ? { allowNew: ch.allowNew } : {}), ...(failed ? { failed } : {}), ...(note ? { note } : {}) })
       : await this.payByText(site, amount, options);
     if (!answer || answer.choice === "not_now") {
       return { kind: "stop", note: `The person chose not to pay now. Do not press the pay or order button: call done(success=false) saying the order is ready at ${site}'s payment step, with its total and the ways to pay it offers.` };

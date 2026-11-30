@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SnapNode } from "@pilotfish/perception";
-import { maskVpa, payChoices, payFieldKind, payFieldRefusal, payKindOf, payWays, qrNode, readPayStage, sameVpa, savedMarks, upiField, upiLinkOf, vpaHash, type SavedPayMethod } from "./pay-flow.js";
+import { maskVpa, payChoices, payFieldKind, payFieldRefusal, payKindOf, payWays, qrNode, readPayStage, sameVpa, savedMarks, shownWay, unofferedNote, upiField, upiLinkOf, vpaHash, type SavedPayMethod } from "./pay-flow.js";
 import { maskNumber, SecretBroker } from "./secrets.js";
 
 /** A tiny tree: tag, attributes and state, children (strings are text nodes); `nodes` lists it depth first. */
@@ -239,5 +239,49 @@ describe("masking a short number (a CVV) only as a number of its own", () => {
     b.allowHost("pay.card_number", "pay.gateway.test");
     expect(b.allowedOn("pay.card_number", "pay.gateway.test")).toBe(true);
     expect(b.allowedOn("pay.card_number", "evil.test")).toBe(false);
+  });
+});
+
+describe("a payment page whose saved card is a row of text (30 Nov, live)", () => {
+  // "Preferred payment": the person's card ticked above its CVV box and Pay button, then the other ways as rows.
+  const page = () =>
+    tree({
+      tag: "main",
+      kids: [
+        { tag: "h2", kids: ["Preferred Payment"] },
+        { tag: "div", kids: [{ tag: "div", kids: ["nitin", " | ", "•••• 9006"] }, { tag: "input", attrs: { type: "password", placeholder: "CVV" }, ref: "e1", role: "textbox" }, { tag: "button", name: "Pay 187", ref: "e2", kids: ["Pay 187"] }] },
+        { tag: "div", role: "button", name: "Add New Card. Save and Pay via Cards.", ref: "e3", kids: ["Add New Card"] },
+        { tag: "div", role: "button", name: "Wallets. PhonePe, Amazon Pay & more", ref: "e4", kids: ["Wallets"] },
+        { tag: "div", role: "button", name: "Netbanking. Select from a list of banks", ref: "e5", kids: ["Netbanking"] },
+        { tag: "div", role: "button", name: "Pay on Delivery. Pay in cash or pay online.", ref: "e6", kids: ["Pay on Delivery"] },
+      ],
+    });
+
+  it("lists the site's saved card first-class, as the site's, beside the page's other ways", () => {
+    const ways = payWays(page());
+    const saved = ways.find((w) => w.last4 === "9006");
+    expect(saved).toMatchObject({ kind: "card", saved: true });
+    expect(saved!.label).toContain("9006");
+    expect(ways.filter((w) => w.last4 === "9006")).toHaveLength(1);
+    const ch = payChoices(ways, [], "go to checkout and make the payment", { upiEntry: false, cardEntry: false });
+    expect(ch.options[0]).toMatchObject({ source: "site", kind: "card", label: "nitin •••• 9006" });
+    expect(ch.options.map((o) => o.label)).toEqual(expect.arrayContaining(["Wallets (PhonePe, Amazon Pay & more)", "Netbanking", "Pay on Delivery"]));
+  });
+
+  it("says on the card a way the words name that the page does not offer", () => {
+    const ch = payChoices(payWays(page()), [], "pay by UPI", { upiEntry: false, cardEntry: false });
+    expect(unofferedNote("pay by UPI", ch.options, "shop.example")).toBe("shop.example doesn't offer UPI here.");
+    expect(unofferedNote("pay with a UPI QR", ch.options, "shop.example")).toBe("shop.example doesn't offer a UPI QR here.");
+    expect(unofferedNote("go to checkout and make the payment", ch.options, "shop.example")).toBe("");
+    expect(unofferedNote("pay on delivery", ch.options, "shop.example")).toBe("");
+    expect(unofferedNote("pay with my card", ch.options, "shop.example")).toBe("");
+  });
+
+  it("shows a way's name, with the names a subtitle lists and without instructions", () => {
+    expect(shownWay("Wallets. PhonePe, Amazon Pay & more")).toBe("Wallets (PhonePe, Amazon Pay & more)");
+    expect(shownWay("Netbanking. Select from a list of banks")).toBe("Netbanking");
+    expect(shownWay("Pay on Delivery. Pay in cash or pay online.")).toBe("Pay on Delivery");
+    expect(shownWay("UPI QR")).toBe("UPI QR");
+    expect(shownWay("HDFC Bank Credit Card XXXX 1111")).toBe("HDFC Bank Credit Card XXXX 1111");
   });
 });

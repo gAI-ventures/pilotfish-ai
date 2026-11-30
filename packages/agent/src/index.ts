@@ -70,6 +70,6 @@ export type { ChallengePolicy, ChallengePolicyOptions, ChallengePolicyOverride }
 export { Budget, BudgetExceededError, budgetFromEnv, defaultClient, guardClient, processBudget, setProcessBudget, type DailyCap } from "./budget.js";
 export type { ModelRate, Usage } from "./usage.js";
 export { registerModelProvider, modelProvider, DEFAULT_MODEL_PROVIDER, NO_PROVIDER_MESSAGE, type ModelProvider, type ClientOptions } from "./model-provider.js";
-export { BANK_WORDS, bankNoteFor, maskVpa, payChoices, payFieldKind, payFieldRefusal, payKindOf, payWays, qrNode, readPayStage, savedMarks, vpaHash, PAY_PLACEHOLDERS } from "./pay-flow.js";
+export { BANK_WORDS, bankNoteFor, maskVpa, payChoices, payFieldKind, payFieldRefusal, payKindOf, payWays, qrNode, readPayStage, savedMarks, shownWay, unofferedNote, vpaHash, PAY_PLACEHOLDERS } from "./pay-flow.js";
 export type { PayAnswer, PayAsk, PayChoice, PayKind, PayStage, PayValues, SavedPayMethod } from "./pay-flow.js";
 export { PAY_FLOW_MS, PAY_PENDING_MS } from "./agent.js";

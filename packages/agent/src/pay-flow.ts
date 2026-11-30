@@ -58,6 +58,8 @@ export interface PayAsk {
   options?: PayChoice[];
   allowNew?: { upi?: boolean; card?: boolean };
   failed?: string;
+  /** A way the person's words name that the page does not offer ("swiggy.com doesn't offer UPI here"): said on the card. */
+  note?: string;
   cardFor?: { last4?: string; network?: string; name?: string; exp?: string };
 }
 
@@ -187,7 +189,73 @@ export function payWays(nodes: readonly SnapNode[]): PageWay[] {
     if (payKindOf(label) === "other") continue;
     add(label, n.ref, n.checked === true || n.selected === true || n.attrs["aria-selected"] === "true");
   }
+  // A card the site keeps, shown as a row of text rather than a choice of its own (30 Nov, live: "nitin •••• 9006"
+  // ticked above its CVV box and the Pay button was missing from the person's payment card): the site's saved card.
+  for (const n of nodes) {
+    if (n.tag !== "#text" || !LAST4.test(n.text ?? "")) continue;
+    const last4 = savedMarks(n.text ?? "").last4;
+    if (!last4 || out.some((w) => w.last4 === last4)) continue;
+    const row = maskedRow(n);
+    if (!row || payKindOf(row.label) !== "card") continue;
+    const before = out.length;
+    add(row.label, row.ref, row.checked);
+    // The card the site keeps for the person comes first, as on the page.
+    if (out.length > before) out.unshift(out.pop()!);
+  }
   return out;
+}
+
+/** The words of a row a masked card number sits in (its owner's name, the network), up to 60 characters; its ref and state. */
+function maskedRow(n: SnapNode): { label: string; ref?: string; checked: boolean } | null {
+  let label = (n.text ?? "").replace(/\s+/g, " ").trim();
+  let ref: string | undefined;
+  let checked = false;
+  for (let a = n.parent, i = 0; a && i < 4; a = a.parent, i++) {
+    // A box with a heading in it is a section ("Preferred Payment"), not the card's row.
+    if (hasHeading(a)) break;
+    const words = textUnder(a);
+    if (words.length > 60) break;
+    if (words.length >= label.length) label = words;
+    if (!ref && a.ref) ref = a.ref;
+    if (a.checked === true || a.selected === true || a.attrs["aria-checked"] === "true" || a.attrs["aria-selected"] === "true") checked = true;
+  }
+  return label ? { label, ...(ref ? { ref } : {}), checked } : null;
+}
+
+/** A heading (h1-h6, role heading) among a box's descendants. */
+function hasHeading(a: SnapNode): boolean {
+  const stack = [...a.children];
+  while (stack.length) {
+    const c = stack.pop()!;
+    if (/^h[1-6]$/.test(c.tag) || c.role === "heading") return true;
+    stack.push(...c.children);
+  }
+  return false;
+}
+
+/** A box's text, its text nodes in order, spaces collapsed, cut past 80 characters; a button's or field's own words left out. */
+function textUnder(a: SnapNode): string {
+  const parts: string[] = [];
+  const stack = [...a.children];
+  while (stack.length && parts.join(" ").length <= 80) {
+    const c = stack.shift()!;
+    if (c.tag === "button" || c.role === "button" || isField(c)) continue;
+    if (c.tag === "#text" && c.text?.trim() && c.text.trim() !== "|") parts.push(c.text.trim());
+    stack.unshift(...c.children);
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * A way's name as the person's card shows it: a page's "Title. Subtitle" joined into one name becomes "Title (names)"
+ * when the subtitle lists names ("Wallets. PhonePe, Amazon Pay & more" → "Wallets (PhonePe, Amazon Pay & more)"), else
+ * the title alone ("Netbanking. Select from a list of banks" → "Netbanking").
+ */
+export function shownWay(label: string): string {
+  const m = /^([^.]{2,32})\.\s+(.+)$/.exec(label.trim());
+  if (!m) return label.trim();
+  const [, title, rest] = m;
+  return /,|&|\band\b/.test(rest!) && rest!.length <= 48 ? `${title} (${rest})` : title!;
 }
 
 const FIELD_TAGS = new Set(["input", "textarea", "select"]);
@@ -342,6 +410,25 @@ const KIND_WORDS: ReadonlyArray<readonly [PayKind[], RegExp]> = [
   [["card"], /\b(?:credit|debit) ?cards?\b|\b(?:by|with|using|my|the|saved) (?:\w+ )?cards?\b|\bcard\b/i],
 ];
 
+/** Each kind as the person's card names it. */
+const KIND_NAME: Partial<Record<PayKind, string>> = { cod: "cash on delivery", upi_qr: "a UPI QR", upi: "UPI", netbanking: "net banking", paylater: "pay later", emi: "EMI", giftcard: "gift cards", balance: "a balance or credits", wallet: "that wallet", paypal: "PayPal", apple_pay: "Apple Pay", google_pay: "Google Pay", card: "cards" };
+
+/**
+ * What the person's words ask to pay with that none of the choices is, as their card says it: "swiggy.com doesn't offer
+ * UPI here." (30 Nov: a desktop checkout lists no UPI; asked to pay by UPI, the card showed the other ways with no word
+ * of it). "" when every way the words name is offered, or they name none.
+ */
+export function unofferedNote(words: string, options: readonly PayChoice[], site: string): string {
+  const missing: string[] = [];
+  for (const [kinds, re] of KIND_WORDS) {
+    if (!re.test(words) || options.some((o) => kinds.includes(o.kind))) continue;
+    // "Pay by UPI QR" names QR and UPI: one line for both.
+    const name = KIND_NAME[kinds[0]!] ?? kinds[0]!;
+    if (!missing.includes(name) && !(kinds[0] === "upi" && missing.includes(KIND_NAME.upi_qr!))) missing.push(name);
+  }
+  return missing.length ? `${site} doesn't offer ${missing.join(" or ")} here.` : "";
+}
+
 const words4 = (s: string) => s.toLowerCase().match(/[a-z0-9]{3,}/g) ?? [];
 const GENERIC = new Set(["card", "cards", "credit", "debit", "bank", "pay", "with", "upi", "saved", "the", "and", "visa", "mastercard", "rupay", "amex", "account", "net", "banking", "default", "main"]);
 
@@ -356,7 +443,7 @@ export function payChoices(ways: readonly PageWay[], saved: readonly SavedPayMet
   const of = new Map<string, { way?: PageWay; saved?: SavedPayMethod }>();
   ways.forEach((w, i) => {
     const id = `w${i}`;
-    options.push({ id, label: w.label, kind: w.kind, source: w.saved ? "site" : "page" });
+    options.push({ id, label: shownWay(w.label), kind: w.kind, source: w.saved ? "site" : "page" });
     of.set(id, { way: w });
   });
   const wayId = (w: PageWay) => `w${ways.indexOf(w)}`;
