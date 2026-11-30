@@ -1,0 +1,52 @@
+[
+  {
+    "id": "Huggingface--3",
+    "task": "Look up a model with a license of cc-by-sa-4.0 with the most likes on Hugging face.",
+    "steps": [
+      {"do": "navigate", "url": "https://huggingface.co/"},
+      {"do": "click", "target": "Models"},
+      {"do": "look"},
+      {"do": "whole_page"}
+    ]
+  },
+  {
+    "id": "GitHub--3",
+    "task": "Find out how much more package storage the Enterprise version has over Team in GitHub Pricing.",
+    "steps": [
+      {"do": "navigate", "url": "https://github.com/"},
+      {"do": "click", "target": "Pricing"},
+      {"do": "look"},
+      {"do": "whole_page"}
+    ]
+  },
+  {
+    "id": "Coursera--13",
+    "task": "Find the 'Python 3 Programming' Specialization on Coursera offered by the University of Michigan.",
+    "steps": [
+      {"do": "navigate", "url": "https://www.coursera.org/"},
+      {"do": "type", "target": "Search catalog", "text": "Python 3 Programming", "submit": true},
+      {"do": "look"},
+      {"do": "whole_page"}
+    ]
+  },
+  {
+    "id": "BBC News--18",
+    "task": "Go to BBC Audio and open Podcast Categories. How many podcast categories are listed, and what are they?",
+    "steps": [
+      {"do": "navigate", "url": "https://www.bbc.com/news/"},
+      {"do": "click", "target": "Audio"},
+      {"do": "look"},
+      {"do": "whole_page"}
+    ]
+  },
+  {
+    "id": "Apple--33",
+    "task": "Look for the color options available for the newest iMac.",
+    "steps": [
+      {"do": "navigate", "url": "https://www.apple.com/"},
+      {"do": "click", "target": "Mac"},
+      {"do": "look"},
+      {"do": "whole_page"}
+    ]
+  }
+]

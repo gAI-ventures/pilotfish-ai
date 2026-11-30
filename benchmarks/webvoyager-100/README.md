@@ -57,3 +57,48 @@ python run.py --summary --out results/<date>-luna.jsonl
 `--arms`, `--ids`, `--limit` and `--headed` narrow or change the run; `PF_MCP_VERSION` picks another pilotfish
 release. The runner resumes: a row already in the output file is not run again. Live sites change, so expect your
 numbers to move; please open an issue with yours, whichever way they go.
+
+## Per-step token counts, no model (`step_tokens.py`)
+
+The run above records one total per task. `step_tokens.py` gives the count for each tool call: it drives both MCPs
+through the same fixed steps on the same pages at the same moment (open a page, type into a search box or click a
+link, see the result), picks each element by the name it shows, and counts every tool response with tiktoken's
+`o200k_base`. No model is called, so a run costs nothing and gives the same steps on every machine.
+
+```bash
+uv run --with mcp --with tiktoken python step_tokens.py --steps steps.example.json \
+  --out results/steps-<date>.jsonl --save-text responses/
+python step_tokens.py --summary --out results/steps-<date>.jsonl
+```
+
+`steps.example.json` holds five of the 100 tasks' first steps; write your own pages in the same format (the steps are
+listed at the top of the script). `--save-text` keeps every response as a file, so you can read exactly what each MCP
+sent. When a reply doesn't show the element the next step needs, the script makes the call an agent on that MCP would
+and counts it: pilotfish's `browser_find` for an element outside its view, Playwright's `browser_snapshot` after
+`navigate` and `click`, which since 0.0.69 write the page to a file and return a link to it.
+
+### Results, 30 Nov 2026 (`results/steps-2026-11-30.jsonl`)
+
+pilotfish open MCP 0.1.113 and Playwright MCP 0.0.84, headless, one Windows machine in India.
+
+| | pilotfish open MCP | Playwright MCP |
+|---|---|---|
+| Tool definitions | 3,698 | 4,619 |
+| Calls for the 5 pages' steps | 10 | 20 |
+| Median tokens per call | 840 | 3,592 |
+| Tokens returned, all 5 pages | 9,466 | 115,556 |
+| The 5 final pages whole, each in its own format | 29,025 | 75,449 |
+
+Per page (tokens returned by all its calls): Hugging Face 2,374 against 20,196; GitHub 835 against 15,028; Coursera
+2,268 against 26,483; BBC 2,497 against 26,107; Apple 1,492 against 27,742.
+
+What the two counts measure:
+
+- **Step by step**, each MCP as it comes. pilotfish's `navigate`, `click` and `type` return what changed and the page
+  around the viewport (about three screens), with counts of what lies above and below; the rest is reached with
+  `browser_find`, `browser_get_text` or `browser_snapshot` with `whole_page`. Playwright MCP returns a link after
+  `navigate` and `click`, and the whole page from `browser_snapshot`.
+- **Whole page**, like for like: the same final page in full in each MCP's format, kept apart from the step totals.
+  This is the gap with nothing left out.
+
+Whether a smaller view costs an agent its answers is what the 100-task run above measures: 66 correct against 63.
