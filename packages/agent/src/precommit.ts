@@ -342,7 +342,13 @@ export function wantsOf(kind: CommitKind, w: PersonWords, today: Ymd, hints: Pre
     const cap = spendCapIn([...texts, ...(w.answers ?? [])].join("\n"));
     if (cap) out.push({ field: "amount", want: `up to ${cap.text}`, money: cap });
   }
-  return out;
+  // One requirement once, however often the words repeat it (30 Nov, live: "3 packs" checked and shown to the person
+  // twice, "the quantity …, the quantity …").
+  const seen = new Set<string>();
+  return out.filter((x) => {
+    const k = `${x.field}|${x.want.toLowerCase()}`;
+    return seen.has(k) ? false : (seen.add(k), true);
+  });
 }
 
 /** The distinctive words after a verb, up to where the request goes on to something else. */
@@ -562,7 +568,13 @@ export function quantityShown(want: { value: number; unit: string }, text: strin
     const [unit, factor] = UNIT_OF[(m[3] ?? m[5])!.toLowerCase()]!;
     if (unit === want.unit && close(count * size * factor, want.value)) return true;
   }
-  if (want.unit === "unit") return new RegExp(`\\b(?:qty|quantity)\\s*:?\\s*${want.value}\\b|[x×]\\s*${want.value}\\b|\\b${want.value}\\s*[x×]`, "i").test(text);
+  // A count the page writes as the row's quantity ("quantity 3", "Qty: 3", "× 3"): a bare count, or a count of things
+  // ("3 packs", "2 bottles"), since the row is the item and its quantity is how many of it (30 Nov, live: a cart row
+  // "quantity 3" for "3 packs" went to a model, which said match once and mismatch twice on the same quote).
+  if (want.unit === "unit" || COUNT_UNITS.has(want.unit)) {
+    if (new RegExp(`\\b(?:qty|quantity)\\s*:?\\s*${want.value}\\b|[x×]\\s*${want.value}\\b|\\b${want.value}\\s*[x×]`, "i").test(text)) return true;
+    if (want.unit === "unit") return false;
+  }
   // A count written after its label ("Tickets: 3", "Adults × 2", "Guests 2").
   if (COUNT_UNITS.has(want.unit)) {
     for (const m of text.matchAll(new RegExp(`\\b(${UNIT_RE})\\s*[:x×]?\\s*(\\d+)\\b`, "gi"))) {
