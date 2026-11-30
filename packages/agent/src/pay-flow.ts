@@ -255,7 +255,8 @@ export function shownWay(label: string): string {
   const m = /^([^.]{2,32})\.\s+(.+)$/.exec(label.trim());
   if (!m) return label.trim();
   const [, title, rest] = m;
-  return /,|&|\band\b/.test(rest!) && rest!.length <= 48 ? `${title} (${rest})` : title!;
+  // A list of names has a comma, "&" or "and more"; "Save and Pay via Cards." is an instruction.
+  return /,|&|\band more\b/.test(rest!) && rest!.length <= 48 ? `${title} (${rest!.replace(/\.$/, "")})` : title!;
 }
 
 const FIELD_TAGS = new Set(["input", "textarea", "select"]);

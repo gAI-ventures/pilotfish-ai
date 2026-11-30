@@ -280,6 +280,7 @@ describe("a payment page whose saved card is a row of text (30 Nov, live)", () =
   it("shows a way's name, with the names a subtitle lists and without instructions", () => {
     expect(shownWay("Wallets. PhonePe, Amazon Pay & more")).toBe("Wallets (PhonePe, Amazon Pay & more)");
     expect(shownWay("Netbanking. Select from a list of banks")).toBe("Netbanking");
+    expect(shownWay("Add New Card. Save and Pay via Cards.")).toBe("Add New Card");
     expect(shownWay("Pay on Delivery. Pay in cash or pay online.")).toBe("Pay on Delivery");
     expect(shownWay("UPI QR")).toBe("UPI QR");
     expect(shownWay("HDFC Bank Credit Card XXXX 1111")).toBe("HDFC Bank Credit Card XXXX 1111");
