@@ -263,7 +263,7 @@ class Identity(TypedDict, total=False):
     externalUserId: Optional[str]
     project: str
     country: Optional[str]
-    deviceOs: Optional[Literal["windows", "macos"]]
+    deviceOs: Optional[Literal["windows", "macos", "linux"]]
     email: Optional[str]
     saveLogins: bool
     createdAt: int
@@ -277,7 +277,7 @@ class IdentityCreate(TypedDict, total=False):
     label: str
     externalUserId: str
     country: Optional[str]
-    deviceOs: Optional[Literal["windows", "macos"]]
+    deviceOs: Optional[Literal["windows", "macos", "linux"]]
     email: Optional[str]
     saveLogins: bool
 

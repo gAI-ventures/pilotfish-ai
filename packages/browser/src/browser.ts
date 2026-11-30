@@ -28,7 +28,8 @@ export interface ContextProxy {
 /** The hand input is modelled on (Browser.inputProfile): a seed for its habits, and the OS whose wheel it scrolls like. */
 export interface InputProfile {
   seed?: number;
-  os?: "windows" | "macos";
+  /** A Linux desktop's mouse wheel scrolls in notches, as a Windows one does. */
+  os?: "windows" | "macos" | "linux";
 }
 
 /** Whether a proxy URL carries credentials (Chromium ignores them in --proxy-server: they need a local forwarder). */

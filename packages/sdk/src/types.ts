@@ -313,7 +313,7 @@ export interface Identity {
   externalUserId: string | null;
   project: string;
   country: string | null;
-  deviceOs: "windows" | "macos" | null;
+  deviceOs: "windows" | "macos" | "linux" | null;
   email: string | null;
   saveLogins: boolean;
   createdAt: number;
@@ -330,7 +330,7 @@ export interface IdentityCreate {
   label?: string;
   externalUserId?: string;
   country?: string | null;
-  deviceOs?: "windows" | "macos" | null;
+  deviceOs?: "windows" | "macos" | "linux" | null;
   email?: string | null;
   saveLogins?: boolean;
 }
