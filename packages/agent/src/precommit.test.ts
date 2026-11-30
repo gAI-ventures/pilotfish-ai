@@ -353,11 +353,11 @@ describe("where a control sits, for the policy", () => {
 
 describe("a cart's quantity against a count of things (30 Nov, live)", () => {
   const words = (msg: string): PersonWords => ({ newest: msg });
-  const ROW = "Lay's (Classic Salted) Crunchy Potato Chips, 51 g, quantity 3, price 60 rupees";
+  const ROW = "Classic Salted Crunchy Potato Chips, 51 g, quantity 3, price 60 rupees";
   it("a row's quantity shows a count of packs, bottles or boxes, by rule, whatever a model would say", async () => {
     let asked = 0;
     const flipping: FieldModel = async (q) => (asked++, q.fields.map((f) => ({ field: f.field, verdict: "mismatch" as const, page_shows: ROW })));
-    const r = await verifyBeforeCommit("pay", words("Add 3 packs of chips to the cart, go to checkout and make the payment."), facts(`${ROW}\nPeping Prebiotic Fizz 250 ml, quantity 1`, { control: "Proceed to Pay" }), { model: flipping });
+    const r = await verifyBeforeCommit("pay", words("Add 3 packs of chips to the cart, go to checkout and make the payment."), facts(`${ROW}\nLemon Fizz 250 ml, quantity 1`, { control: "Proceed to Pay" }), { model: flipping });
     expect(r.verdict).toBe("match");
     expect(r.fields.filter((f) => f.field === "quantity")).toEqual([expect.objectContaining({ want: "3 packs", verdict: "match", by: "rule" })]);
     expect(asked).toBe(0);

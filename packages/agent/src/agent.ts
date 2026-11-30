@@ -49,8 +49,8 @@ import {
 } from "@pilotfish/perception";
 import { buildTools, DEFAULT_TOOLS, ToolInputs, type ToolName } from "./tools.js";
 import { guardedView, SecretBroker, scrubDeep, type SecretSpec } from "./secrets.js";
-import { DefaultPolicy, gateLabel, isReloadKey, isSubmitKey, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision } from "./policy.js";
-import { commitKindOf, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
+import { DefaultPolicy, gateLabel, isReloadKey, isSubmitKey, onlyAmountIn, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision } from "./policy.js";
+import { carryChecked, checkedOnSite, commitKindOf, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CheckedOnSite, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
 import { NOT_NOW } from "./pay-methods.js";
 import { cardField, isPayPlaceholder, payChoices, payFieldRefusal, payWays, pickNote, qrNode, readPayStage, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_FAST } from "./prompt.js";
@@ -1169,6 +1169,8 @@ export interface RunShared {
   optionsSent?: boolean;
   /** The pay step under way (pay-flow.ts): the person's pick, where its details may be typed, what was handed to them. */
   pay?: PayFlowState;
+  /** What the last site's pay-step checks matched, with the total they saw (precommit.ts `carryChecked`). */
+  checked?: CheckedOnSite;
 }
 /**
  * A pay step in progress, from the person's pick until the page says done or failed (or `PAY_FLOW_MS` passes). Its
@@ -4068,7 +4070,15 @@ export class Agent {
       check === false
         ? undefined
         : (check ?? modelFieldCheck(this.client, modelProvider().modelInUse(this.opts.extractModel ?? "claude-haiku-5-5"), (u) => this.opts.onStep?.({ type: "usage", ...u }), this.opts.signal));
-    const result = await verifyBeforeCommit(commit, words, facts, { ...(this.opts.precommit?.hints ? { hints: this.opts.precommit.hints } : {}), ...(model ? { model } : {}), scrub: (t) => this.secrets.scrub(t) });
+    let result = await verifyBeforeCommit(commit, words, facts, { ...(this.opts.precommit?.hints ? { hints: this.opts.precommit.hints } : {}), ...(model ? { model } : {}), scrub: (t) => this.secrets.scrub(t) });
+    if (commit === "pay") {
+      // What the site's previous pay step checked (its cart) stands for a payment page that lists only the total.
+      // The total: the control's or a labelled one, else the one amount its own region shows (a cart's footer).
+      const site = siteOf(safeHost(this.page.url));
+      const where = { site, url: this.page.url, amount: facts.amount ?? onlyAmountIn(near) };
+      result = carryChecked(result, this.shared.checked, where);
+      this.shared.checked = checkedOnSite(result, this.shared.checked, where);
+    }
     return result.verdict === "nothing_named" ? null : result;
   }
 

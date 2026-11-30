@@ -588,6 +588,25 @@ export function objectWords(text: string): string[] {
   return out;
 }
 
+/**
+ * The plan's written-out target as the pay step's name, when the person's own words name nothing: its words less those
+ * that say where it is bought or sent rather than what it is (the site's own name from its address, a "delivered to …"
+ * clause, an aside in brackets). 30 Nov, live (a grocery app): "3 packs of popular salted potato chips (around ₹20 each)
+ * on <the app's name>, delivered to <the person's saved address>" made all of those words the name the cart had to show,
+ * and the approval said the cart of those very chips did not show it.
+ */
+export function targetWords(target: string, startUrl = ""): string[] {
+  const site = new Set<string>();
+  try {
+    const u = new URL(startUrl);
+    for (const part of [...u.hostname.split("."), ...u.pathname.split("/")]) for (const w of part.toLowerCase().split(/[^a-z0-9]+/)) if (w.length >= 3) site.add(w);
+  } catch {
+    /* no start page: no site words */
+  }
+  const text = target.replace(/\([^)]*\)/g, " ").replace(/\b(?:to be\s+|for\s+)?deliver(?:ed|y|ing)?\s+(?:to|at)\b[^,;.\n]*/gi, " ");
+  return objectWords(text).filter((w) => !site.has(w));
+}
+
 /** Cities known by two names: either one on the page shows the other. */
 const ALSO_KNOWN: Record<string, string> = { bangalore: "bengaluru", bengaluru: "bangalore", gurgaon: "gurugram", gurugram: "gurgaon", bombay: "mumbai", mumbai: "bombay", calcutta: "kolkata", kolkata: "calcutta", madras: "chennai", chennai: "madras", poona: "pune", pune: "poona" };
 
@@ -708,8 +727,22 @@ export function parseMoney(text: string): Money | null {
   return best;
 }
 
-const TOTAL_LABEL = /\b(grand\s*total|order\s*total|total\s*(due|payable|amount|price|to pay)|amount\s*(due|payable|to pay)|net\s*payable|you\s*pay|total)\b/i;
-const STRONG_LABEL = /\b(grand\s*total|order\s*total|total\s*(due|payable|to pay)|amount\s*(due|payable|to pay)|net\s*payable|you\s*pay)\b/i;
+// "To Pay ₹166" opening a line is the total in many delivery apps' bills (never "Proceed to Pay": that line starts otherwise).
+const TOTAL_LABEL = /\b(^to\s*pay|grand\s*total|order\s*total|total\s*(due|payable|amount|price|to pay)|amount\s*(due|payable|to pay)|net\s*payable|you\s*pay|total)\b/i;
+const STRONG_LABEL = /\b(^to\s*pay|grand\s*total|order\s*total|total\s*(due|payable|to pay)|amount\s*(due|payable|to pay)|net\s*payable|you\s*pay)\b/i;
+
+/**
+ * The one amount a pay control's own region shows (a cart's footer: "₹166 · View detailed bill · Proceed to Pay"), or
+ * null when it shows none or several: the total there when no line labels one.
+ */
+export function onlyAmountIn(text: string): Money | null {
+  const seen = new Map<number, Money>();
+  for (const m of text.matchAll(/(?:₹|rs\.?\s?|inr\s?|\$|€|£)\s?\d[\d,]*(?:\.\d+)?/gi)) {
+    const money = parseMoney(m[0]);
+    if (money) seen.set(money.value, money);
+  }
+  return seen.size === 1 ? [...seen.values()][0]! : null;
+}
 
 /**
  * The total a checkout page asks for, from its visible text: the last "grand total / order total /

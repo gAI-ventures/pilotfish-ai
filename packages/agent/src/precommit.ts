@@ -757,6 +757,59 @@ export async function verifyBeforeCommit(kind: CommitKind, words: PersonWords, f
   return { verdict, fields, line: mismatchLine(bad, facts, "you"), note: mismatchLine(bad, facts, "the person"), ...(bad.some((f) => f.field === "amount") ? { personOnly: true } : {}) };
 }
 
+/** What a site's pay-step checks matched in a run, with the total they saw (`carryChecked`). */
+export interface CheckedOnSite {
+  site: string;
+  /** `field|want` of each requirement matched. */
+  keys: Set<string>;
+  /** The total the page showed, when it showed one. */
+  amount: number | null;
+  /** The page's address (no fragment) where they matched. */
+  url: string;
+  at: number;
+}
+
+/** Where a pay step's check runs: the site, the page's address, the total it shows, the time. */
+export interface CheckWhere {
+  site: string;
+  url: string;
+  amount: Money | null;
+  now?: number;
+}
+
+/** How long a requirement checked on one pay step of a site stands for the next one (`carryChecked`). */
+export const CARRY_MS = 15 * 60_000;
+
+const checkKey = (f: Pick<FieldCheck, "field" | "want">) => `${f.field}|${f.want.toLowerCase()}`;
+const pageOf = (url: string) => url.replace(/#.*$/, "");
+
+/**
+ * A pay step on another page of the same site (the one its checkout led to) that does not show a requirement the site's
+ * previous pay step in this run matched, at the same total, within `CARRY_MS`: that requirement counts as matched. A
+ * payment page lists the total and the ways to pay, not the items, so the cart's checked "3 packs" was "not shown" one
+ * click later and the person got a plain yes/no instead of their payment card (30 Nov, live). Never on the page it was
+ * checked on (there, not shown means the page changed under the person's question), nor across a mismatch, another
+ * total, an unread total, another site or an older check.
+ */
+export function carryChecked(result: PrecommitResult, prior: CheckedOnSite | undefined, at: CheckWhere): PrecommitResult {
+  const now = at.now ?? Date.now();
+  if (result.verdict !== "not_shown" || !prior || prior.site !== at.site || now - prior.at > CARRY_MS || prior.url === pageOf(at.url)) return result;
+  if (at.amount === null || prior.amount === null || Math.abs(at.amount.value - prior.amount) > 0.005) return result;
+  const fields = result.fields.map((f) => (f.verdict === "not_shown" && prior.keys.has(checkKey(f)) ? { ...f, verdict: "match" as const, by: "rule" as const } : f));
+  if (fields.some((f) => f.verdict !== "match")) return result;
+  return { verdict: "match", fields };
+}
+
+/** The record of a pay step's check that matched, for the site's next pay step (`carryChecked`). */
+export function checkedOnSite(result: PrecommitResult, prior: CheckedOnSite | undefined, at: CheckWhere): CheckedOnSite | undefined {
+  if (result.verdict !== "match") return prior;
+  const now = at.now ?? Date.now();
+  const same = prior && prior.site === at.site && now - prior.at <= CARRY_MS && at.amount !== null && prior.amount !== null && Math.abs(at.amount.value - prior.amount) <= 0.005;
+  const keys = new Set(same ? prior.keys : []);
+  for (const f of result.fields) if (f.verdict === "match") keys.add(checkKey(f));
+  return { site: at.site, keys, amount: at.amount?.value ?? null, url: pageOf(at.url), at: now };
+}
+
 /** A text clipped to `max` characters, from its start. */
 function clipAround(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}…`;
