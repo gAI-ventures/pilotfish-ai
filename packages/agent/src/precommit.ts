@@ -239,7 +239,10 @@ const NOT_A_NAME = new Set(
     "cart basket bag trolley checkout page site app website account accounts subscription subscriptions plan plans membership memberships " +
     "old new coupon coupons code promo discount offer offers credits credit wallet card cash upi cod payment payments method apply applied best available " +
     "message messages email emails mail reply post posts dm text chat note " +
-    "all both every whole two three four five six seven eight nine ten eleven twelve twenty hundred rest else"
+    "all both every whole two three four five six seven eight nine ten eleven twelve twenty hundred rest else " +
+    // How the person said to pick, never a name a page shows (30 Nov, live: "popular salted potato chips" left the rule
+    // unsure of a cart of salted potato chips, and a model said match, then mismatch).
+    "popular cheapest cheaper cheap top good nice great better rated famous favourite favorite usual regular any some pack packs"
   ).split(" "),
 );
 
@@ -814,11 +817,15 @@ export function pressLed(prior: CheckedOnSite | undefined, site: string, fromUrl
  */
 export function carryChecked(result: PrecommitResult, prior: CheckedOnSite | undefined, at: CheckWhere): PrecommitResult {
   const now = at.now ?? Date.now();
-  if (result.verdict !== "not_shown" || !prior || prior.site !== at.site || now - prior.at > CARRY_MS || prior.url === pageOf(at.url)) return result;
+  if (result.verdict === "match" || result.verdict === "nothing_named" || !prior || prior.site !== at.site || now - prior.at > CARRY_MS || prior.url === pageOf(at.url)) return result;
   const opened = !!prior.ledTo && prior.ledTo === pathOf(at.url);
   const sameTotal = at.amount !== null && prior.amount !== null && Math.abs(at.amount.value - prior.amount) <= 0.005;
   if (!opened && !sameTotal) return result;
-  const fields = result.fields.map((f) => (f.verdict === "not_shown" && prior.keys.has(checkKey(f)) ? { ...f, verdict: "match" as const, by: "rule" as const } : f));
+  // On the page the checked press opened, a model's "mismatch" does not outweigh what the order showed one click earlier
+  // (30 Nov, live: "3 packs" against the payment page's "5 items. Total: ₹192", the whole order's count). A rule's
+  // mismatch, and any mismatch on a page that press did not open, still stands.
+  const carried = (f: FieldCheck) => prior.keys.has(checkKey(f)) && (f.verdict === "not_shown" || (opened && f.verdict === "mismatch" && f.by === "model"));
+  const fields = result.fields.map((f): FieldCheck => (carried(f) ? { field: f.field, want: f.want, verdict: "match", by: "rule" } : f));
   if (fields.some((f) => f.verdict !== "match")) return result;
   return { verdict: "match", fields };
 }
