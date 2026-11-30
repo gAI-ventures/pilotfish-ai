@@ -8,6 +8,7 @@
 
 import type { Page } from "@pilotfish/browser";
 import type { SignInSeen } from "./sign-in.js";
+import type { PayAsk } from "./pay-flow.js";
 import { captureSnapshot, classifyInterruption, DocumentChangedError, gatherInterruptInput, isResolved, trackMainResponse, type InterruptInput, type Interruption, type MainResponseTracker, type Snapshot } from "@pilotfish/perception";
 
 /** What the host shows the human. */
@@ -60,6 +61,12 @@ export interface InterventionRequest {
    * after Done. Unanswered, the host pauses the run.
    */
   control?: { instructions: string };
+  /**
+   * A pay step only the person can take (pay-flow.ts): what the card shows: the stage (a QR to scan, a request in their UPI
+   * app, an OTP, an approval in their bank app, a bank's sign-in, another way to finish), the amount, the way in use,
+   * the page's timer, the QR itself (a crop of the page's QR, PNG). Never a card number, CVV or OTP.
+   */
+  pay?: PayAsk;
 }
 
 /** Details for an account pilotfish creates with the person's approval (the host generates the password and saves the login). */

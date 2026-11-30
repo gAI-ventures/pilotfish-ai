@@ -16,6 +16,7 @@
     "agent/src/interventions.ts",
     "agent/src/load-health.ts",
     "agent/src/model-provider.ts",
+    "agent/src/pay-flow.ts",
     "agent/src/pay-methods.ts",
     "agent/src/policy.ts",
     "agent/src/precommit.ts",

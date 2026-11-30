@@ -59,18 +59,18 @@ function holdsOther(a: SnapNode, self: SnapNode): boolean {
  * box around it alone) that does ("Credit or debit card", not the row's "Add a new card" link with it). The row's whole
  * text says whether the page can use it now ("Pay on Delivery" with "Unavailable for this item" beside it).
  */
-function labelOf(n: SnapNode): { label: string; row: string } {
+function labelOf(n: SnapNode, method: RegExp = METHOD): { label: string; row: string } {
   const own = (n.name || n.attrs["aria-label"] || "").trim();
   let a = n.parent;
   for (let i = 0; a && i < 5; i++, a = a.parent) {
     if (holdsOther(a, n)) break;
     const texts = textsOf(a);
     const row = texts.join(" ");
-    if (METHOD.test(own)) return { label: own, row: `${own} ${row}` };
-    const first = texts.find((t) => METHOD.test(t));
+    if (method.test(own)) return { label: own, row: `${own} ${row}` };
+    const first = texts.find((t) => method.test(t));
     if (first) return { label: first, row };
   }
-  return METHOD.test(own) ? { label: own, row: own } : { label: "", row: "" };
+  return method.test(own) ? { label: own, row: own } : { label: "", row: "" };
 }
 
 /** Short enough for a chip: the row's first sentence or line, at most 70 characters. */
@@ -84,12 +84,12 @@ function chip(label: string): string {
  * whose row's words, name a way to pay (a card, UPI, a wallet, vouchers…), less the disabled and the ones the page says
  * are unavailable. One per label, in page order.
  */
-export function payOptions(nodes: readonly SnapNode[]): PayOption[] {
+export function payOptions(nodes: readonly SnapNode[], method: RegExp = METHOD): PayOption[] {
   const out: PayOption[] = [];
   const seen = new Set<string>();
   for (const n of nodes) {
     if (!isChoice(n) || n.disabled || n.visible === false) continue;
-    const { label: full, row } = labelOf(n);
+    const { label: full, row } = labelOf(n, method);
     if (!full || UNUSABLE.test(row)) continue;
     const label = chip(full);
     const key = label.toLowerCase();

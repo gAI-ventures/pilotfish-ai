@@ -380,7 +380,7 @@ the monthly limit and spending by category and by model.
 | `list_jobs` `{status?, limit?}` | Your recent jobs, newest first, with their cost; `[replay]` marks recorded ones. `status`: `queued`, `running`, `needs_input`, `done`, `failed` or `cancelled`. |
 | `follow_up` `{id, text, model?, region?, files?, output_schema?, ask_mode?, reasoning?, wait?, wait_seconds?}` | Carry on in the same session: the same browser while it is kept, the same sign-ins, what earlier turns found ("now also…", "open the second one", "try again with…"). `model` changes this turn's model (`auto` routes again). `region` runs the turn from another country, in a new browser session there. `output_schema`: this turn's answer schema (omitted keeps the session's); `ask_mode` and `reasoning` likewise. What earlier turns found is carried whole, so "report what you found" answers from it. The session keeps its project and identity. |
 | `rerun_job` `{id, wait?, wait_seconds?}` | Run the same task again with the same settings, as a new job in a new session. To change the instructions or carry on, use `follow_up`. |
-| `answer_job` `{id, question_id, answer}` | Answer a job's question: `yes`, `no`, `done` (handled in the browser), `cancel`, `resend` (a code that did not come: the run presses the site's resend and asks again), or text. The id is in the job's `Question …` line, which also says what answer it takes. A step the person takes in the browser themselves (the line says what to do there) takes `done`, or text saying why they cannot. A job `PAUSED (no_answer)` keeps its question (`Still open: Question …`): answering it picks the job up as the session's next turn. Codes and passwords go on the answer page, never here. |
+| `answer_job` `{id, question_id, answer}` | Answer a job's question: `yes`, `no`, `done` (handled in the browser), `cancel`, `resend` (a code that did not come: the run presses the site's resend and asks again), or text (for a payment, the way to pay the person picks, in words). The id is in the job's `Question …` line, which also says what answer it takes. A step the person takes in the browser themselves (the line says what to do there) takes `done`, or text saying why they cannot. A job `PAUSED (no_answer)` keeps its question (`Still open: Question …`): answering it picks the job up as the session's next turn. Codes and passwords go on the answer page, never here. |
 | `message_job` `{id, text}` | Pass on what the person says while a job runs ("take the cheaper one", a detail it asked for), in their words. It reads the message before its next step, and the person's newest words win over the task; sent while the job waits on a question, it answers it. |
 | `take_control` `{id}` / `hand_back` `{id}` | Pause a running job and get a link to drive its browser yourself, then let it carry on from where you left it. |
 | `cancel_job` `{id}` | Stop a queued, running or waiting job for good: it can't be resumed, and what it spent stays charged. It is the only way to stop one: a tool call that is cancelled or times out stops waiting, and the job carries on. |
@@ -479,6 +479,14 @@ works the login can be saved for any site that offers Google. A code page that s
 again: the run goes back to the site's sign-in options. When pilotfish
 could not tell how the page signs in, the line asks how instead: answer it with `answer_job` and the person's own words
 ("a code to my phone", "Google"), never a password or code.
+
+At a payment, the `Question` line lists the ways to pay with the amount: the site's own saved cards and UPI IDs, the
+person's ways saved in pilotfish (UPI IDs, card labels, bank accounts) the page can take, and the page's other ways,
+the suggested one marked. Ask the person and answer with `answer_job` and the way they pick, in words (or a new UPI
+ID); their pick is their yes to the payment, and `cancel` is not paying now. A card for one payment, its CVV and the
+bank's OTP go on the answer page, never in the chat; pilotfish never stores a card number or CVV. A UPI QR is shown on
+the answer page to scan, and a request sent to the person's UPI app is said with its timer: the job carries on by
+itself once it is paid.
 
 ## Pricing
 

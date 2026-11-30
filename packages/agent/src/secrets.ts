@@ -19,6 +19,11 @@ export interface SecretSpec {
   allowedHosts?: string[];
   /** Forget the secret after this time (ms epoch). */
   expiresAt?: number;
+  /**
+   * A short number (a CVV, a card's expiry year): masked only where it stands as a number of its own, never inside a
+   * longer one ("387" in "Rs 1,387" stays), so a page's prices read right while it is in use (pay-flow.ts).
+   */
+  bounded?: boolean;
 }
 
 export class SecretBroker {
@@ -28,6 +33,8 @@ export class SecretBroker {
   private readonly issued = new Map<string, number>();
   /** Values of expired short-lived secrets: no longer typed, still masked (a code may stay in a field). */
   private readonly retired = new Map<string, string>();
+  /** Values masked only as numbers of their own (`SecretSpec.bounded`), retired ones too. */
+  private readonly bounded = new Set<string>();
   /**
    * Values typed into password fields this session (addTyped), each with the names of the secrets it was typed from
    * by placeholder (none: typed as given): every form of them becomes TYPED_SECRET_MARK.
@@ -73,6 +80,7 @@ export class SecretBroker {
   }
 
   private put(name: string, spec: SecretSpec): void {
+    if (spec.bounded && spec.value) this.bounded.add(spec.value);
     const prev = this.secrets.get(name);
     if (prev && (prev.value !== spec.value || prev.totp !== spec.totp)) this.generations.set(name, (this.generations.get(name) ?? 0) + 1);
     this.secrets.set(name, spec);
@@ -200,12 +208,20 @@ export class SecretBroker {
   }
 
   /** A secret for one use window, e.g. the code the user typed for a 2FA prompt. */
-  addEphemeral(name: string, value: string, allowedHosts: string[], ttlMs = 5 * 60_000): void {
+  addEphemeral(name: string, value: string, allowedHosts: string[], ttlMs = 5 * 60_000, more: { bounded?: boolean } = {}): void {
     // Keep masking any previous value under this name (an earlier 2FA code may still be on the page
     // or in a URL); overwriting without retiring it would unmask that code.
     const prev = this.secrets.get(name);
     if (prev?.value && prev.value !== value) this.retired.set(prev.value, name);
-    this.put(name, { value, allowedHosts, expiresAt: Date.now() + ttlMs });
+    this.put(name, { value, allowedHosts, expiresAt: Date.now() + ttlMs, ...(more.bounded ? { bounded: true } : {}) });
+  }
+
+  /** Stop `name` being typed now (a pay step that ended): its value stays masked, as an expired secret's does. */
+  expireNow(name: string): void {
+    const spec = this.secrets.get(name);
+    if (!spec) return;
+    if (spec.value) this.retired.set(spec.value, name);
+    this.secrets.delete(name);
   }
 
   /**
@@ -245,6 +261,17 @@ export class SecretBroker {
    */
   hide(name: string, value: string): void {
     if (value) this.retired.set(value, name);
+  }
+
+  /**
+   * Let secret `name` be typed on `host` too: a pay step's details on the payment page the site's own checkout led the
+   * run to (a gateway's page, a bank's), never a host the model chose (pay-flow.ts, `Agent.payHostOk`).
+   */
+  allowHost(name: string, host: string): void {
+    const spec = this.secrets.get(name);
+    if (!spec || !spec.allowedHosts?.length || this.hostAllowed(spec, host)) return;
+    spec.allowedHosts = [...spec.allowedHosts, host];
+    this.shownOn.add(host);
   }
 
   /** Whether secret `name` may be typed for (or sent to) `host`. Unknown names: false. */
@@ -319,9 +346,10 @@ export class SecretBroker {
     };
     for (const [name, spec] of this.secrets) if (spec.value && spec.value.length >= 3) take(spec.value, name);
     for (const [form, name] of this.typedForms) take(form, name);
-    for (const [value, name] of [...named].sort((a, b) => b[0].length - a[0].length)) out = maskValue(out, value, `{{${name}}}`);
+    const mask = (text: string, value: string, ph: string) => (this.bounded.has(value) ? maskNumber(text, value, ph) : maskValue(text, value, ph));
+    for (const [value, name] of [...named].sort((a, b) => b[0].length - a[0].length)) out = mask(out, value, `{{${name}}}`);
     for (const code of this.issued.keys()) out = out.split(code).join("{{totp_code}}");
-    for (const [value, name] of this.retired) out = maskValue(out, value, `{{${name}}}`);
+    for (const [value, name] of this.retired) out = mask(out, value, `{{${name}}}`);
     for (const value of this.typed.keys()) out = value.length >= 3 ? maskValue(out, value, TYPED_SECRET_MARK) : maskShortValue(out, value, TYPED_SECRET_MARK);
     return out;
   }
@@ -442,6 +470,13 @@ export function scrubDeep<T>(v: T, f: (s: string) => string): T {
  * which would otherwise reveal most of a token). The clipped form is only masked for values long
  * enough to actually be truncated, so short codes and ordinary page text are never over-masked.
  */
+/** `value` (digits) masked where it stands as a number of its own: no digit, or a separator and a digit, on either side. */
+export function maskNumber(text: string, value: string, placeholder: string): string {
+  if (!value || value.length < 3) return text;
+  const v = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`(?<!\\d|\\d[.,])${v}(?!\\d|[.,]\\d)`, "g"), placeholder);
+}
+
 export function maskValue(text: string, value: string, placeholder: string): string {
   if (!value || value.length < 3) return text;
   let out = text.split(value).join(placeholder);

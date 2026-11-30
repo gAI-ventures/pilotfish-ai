@@ -51,7 +51,8 @@ import { buildTools, DEFAULT_TOOLS, ToolInputs, type ToolName } from "./tools.js
 import { guardedView, SecretBroker, scrubDeep, type SecretSpec } from "./secrets.js";
 import { DefaultPolicy, gateLabel, isReloadKey, isSubmitKey, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision } from "./policy.js";
 import { commitKindOf, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
-import { NOT_NOW, payMethodNamed, payOptions, pickedOption } from "./pay-methods.js";
+import { NOT_NOW } from "./pay-methods.js";
+import { cardField, isPayPlaceholder, payChoices, payFieldRefusal, payWays, pickNote, qrNode, readPayStage, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_FAST } from "./prompt.js";
 import { TabManager } from "./tabs.js";
 import { challengePolicy, MIN_POLL_MS, vendorClearMs, type ChallengePolicyOptions } from "./challenge-policy.js";
@@ -227,7 +228,23 @@ export interface AgentOptions {
   secrets?: Record<string, string | SecretSpec>;
   policy?: ActionPolicy;
   /** Called when policy says "confirm" or the model calls ask_user. Return the user's answer; "" or null denies. */
-  askUser?: (question: string, more?: { fields?: Array<{ label: string; options?: string[] }>; secret?: boolean; approval?: boolean }) => Promise<string | null>;
+  askUser?: (question: string, more?: { fields?: Array<{ label: string; options?: string[] }>; secret?: boolean; approval?: boolean; pay?: PayAsk }) => Promise<string | null>;
+  /** The person's saved ways to pay (masked: payments.ts on the server), read at a pay step. None: the page's own ways only. */
+  payMethods?: () => Promise<readonly SavedPayMethod[]> | readonly SavedPayMethod[];
+  /** What may be typed for a saved way once the person picked it (a UPI ID, a bank account's details; a card has none). */
+  payValues?: (id: string) => Promise<PayValues | null>;
+  /**
+   * The person's payment card at the pay step (pay-flow.ts): how to pay (their pick is their yes), or a new card for this
+   * one payment. Null: nobody answered (the run pauses as on an unanswered approval).
+   */
+  askPay?: (ask: PayAsk) => Promise<PayAnswer | null>;
+  /**
+   * Card details are on screen (true, from the moment the person gives them for a payment) or no longer (false, the pay
+   * step over): the host leaves the run's recording out meanwhile, so no replay ever holds a card number.
+   */
+  onPrivateScreen?: (on: boolean) => void;
+  /** A pay step ended: the saved way used, if any, and what the page said (the host marks the way used, records the event). */
+  onPayResult?: (e: { site: string; method?: string; methodId?: string; outcome: "done" | "failed" | "pending" | "unknown"; words?: string }) => void;
   /**
    * The person's own words for this run (their newest message, and the request it finishes), for what only they decide:
    * whether they named a way to pay. Default: the task's own words after "Now:" (the orchestrator sets it: its executor's
@@ -1150,7 +1167,39 @@ export interface RunShared {
   askSent: boolean;
   /** `uncheckedNote` was given (once a run). */
   optionsSent?: boolean;
+  /** The pay step under way (pay-flow.ts): the person's pick, where its details may be typed, what was handed to them. */
+  pay?: PayFlowState;
 }
+/**
+ * A pay step in progress, from the person's pick until the page says done or failed (or `PAY_FLOW_MS` passes). Its
+ * details (`{{pay.*}}`) may be typed only on `hosts`: the site's own, and the pages its checkout led the tab to by the
+ * page's own clicks and redirects (a gateway's, a bank's), with the frames drawn in them; never a page the model opened.
+ */
+export interface PayFlowState {
+  site: string;
+  hosts: Set<string>;
+  startedAt: number;
+  /** The total, as the pay button showed it. */
+  amount?: string;
+  /** The way picked, masked ("UPI ni•••@okhdfcbank", "HDFC Bank Visa ••4242"), and its saved id when it is one. */
+  method?: string;
+  methodId?: string;
+  kind?: PayKind;
+  /** The card details the person gave for this payment were typed (a fresh payment needs them again). */
+  cardGiven?: boolean;
+  /** A CVV was given for this payment. */
+  cvvGiven?: boolean;
+  /** Payment states already handed to the person, by document and state (`payStageCheck`): each once. */
+  handed: Set<string>;
+  /** The outcome was reported (`onPayResult`). */
+  reported?: boolean;
+}
+/** How long a pay step's details stay usable and its pages followed. */
+export const PAY_FLOW_MS = 30 * 60_000;
+/** Interruptions that are a payment's own step while one is under way: the bank's OTP, its 3-D Secure, an approval on the person's device. */
+const PAY_STEP_CATEGORIES: ReadonlySet<string> = new Set(["otp", "payment_3ds", "push_approval"]);
+/** How long a payment page still processing is waited for after the person's part (a UPI status takes a minute or more). */
+export const PAY_PENDING_MS = 120_000;
 export function newRunShared(): RunShared {
   return { signedIn: new Set(), answeredAt: 0, askSent: false, optionsSent: false, signIn: new SignInFlows(), given: new Map() };
 }
@@ -1710,6 +1759,8 @@ export class Agent {
   private interventionSeq = 0;
   /** The way to pay the person picked on this run, by site: asked once, and their pick is their yes to the pay step. */
   private readonly payChosen = new Map<string, string>();
+  /** A site whose last payment failed in this run, with the page's words: the next payment card says so. */
+  private readonly payFailedOn = new Map<string, string>();
   /** Failures of each page tool by site ("host name"), reset by a success (`PAGE_TOOL_FAILS`). */
   private readonly pageToolFails = new Map<string, number>();
   /** The model's tool list: rebuilt once, when `page_tool` joins it (the first page that offers WebMCP tools). */
@@ -3884,7 +3935,7 @@ export class Agent {
       const paying = (decision.kind === "confirm" && decision.write === "pay") || (decision.kind === "allow" && decision.write === "pay");
       if (paying) {
         const picked = this.payChosen.has(siteOf(safeHost(this.page.url)));
-        const way = await this.payWay(task, target);
+        const way = await this.payWay(task, target, decision.kind === "confirm");
         if (way.kind === "stop" || way.kind === "select") return { isError: false, halt: true, summary: way.kind === "stop" ? "pay: not now" : "pay: method chosen", content: way.note };
         if (way.kind === "approved" && !picked) asked = true;
         if (way.kind === "approved" && decision.kind === "confirm") decision = { kind: "allow", note: "the person picked how to pay", write: "pay" };
@@ -3932,6 +3983,7 @@ export class Agent {
     const codeBefore = this.codeFieldRefs(this.turnSnapshot ?? this.lastSnapshot);
     let outcome = await this.executeInner(name, input);
     if (!outcome.isError) this.afterSignInStep(name, input, urlBefore, codeBefore);
+    if (!outcome.isError) this.payFollow(name, urlBefore);
     // Where the action led is checked too: a link, a redirect or a script can leave the allowed hosts
     // or land on a private address. This covers `navigate` as well — its pre-check saw only the URL we
     // asked for, not where redirects took us.
@@ -3948,6 +4000,14 @@ export class Agent {
     }
     // A final step's result: an error, a timeout or no change is recorded, and the step is never pressed again unasked.
     if (committed) outcome = await this.afterCommit(committed, outcome);
+    // A pay step under way (or just pressed): the page's payment state, handed to the person at once when it is theirs.
+    if (!outcome.isError && affecting.includes(name) && (committed?.kind === "pay" || this.payFlow())) {
+      const payNote = await this.payStageCheck(committed?.kind === "pay").catch(() => null);
+      if (payNote) {
+        const content = typeof outcome.content === "string" ? `${outcome.content}\n\n${this.secrets.scrub(payNote)}` : outcome.content;
+        outcome = { ...outcome, content, summary: `${outcome.summary} (pay: ${clip(payNote, 60)})` };
+      }
+    }
     if (followed) {
       const content = typeof outcome.content === "string" ? `${followed}\n${outcome.content}` : outcome.content;
       outcome = { ...outcome, content, summary: `${outcome.summary} ${followed}` };
@@ -4644,6 +4704,8 @@ export class Agent {
           if (row) return await this.typeCodeRow(String(input["text"]), row, input["submit"] === true ? "enter" : undefined);
           const h = await this.handle(String(input["ref"]));
           const host = this.fieldHost(h.frame);
+          const payPre = await this.payBeforeType(String(input["text"]), host, (this.turnSnapshot ?? this.lastSnapshot)?.byRef.get(String(input["ref"])));
+          if (payPre) return payPre;
           const sub = this.secrets.substitute(String(input["text"]), host);
           const tn = (this.turnSnapshot ?? this.lastSnapshot)?.byRef.get(String(input["ref"]));
           const wrongField = this.fieldRefusal(String(input["text"]), sub, tn, host);
@@ -5418,6 +5480,11 @@ export class Agent {
           // now; each once a run, before the rest.
           const keepGoing = this.uncheckedNote(input) || this.askPersonNote(input) || this.keepGoingNote(input);
           if (keepGoing) return refusal(keepGoing);
+          // A pay step still under way: what its page says now is its outcome (reported once).
+          if (this.payFlow()) {
+            await this.payStageCheck().catch(() => null);
+            if (this.payFlow()) this.endPayFlow("unknown");
+          }
           let data: Record<string, unknown> | undefined;
           if (typeof input["data_json"] === "string" && input["data_json"].trim()) {
             try {
@@ -6233,6 +6300,8 @@ export class Agent {
       const type = (node?.attrs["type"] ?? "").toLowerCase();
       const kind: FillTarget["kind"] =
         node?.tag === "select" ? "select" : type === "checkbox" || type === "radio" || ["checkbox", "radio", "switch"].includes(node?.role ?? "") ? "check" : "text";
+      const payPre = await this.payBeforeType(f.value, host, node);
+      if (payPre) return payPre;
       const sub = this.secrets.substitute(f.value, host);
       const wrongField = kind === "text" ? this.fieldRefusal(f.value, sub, node, host) : null;
       if (wrongField) return refusal(wrongField);
@@ -7050,6 +7119,15 @@ export class Agent {
    */
   private async handOver(x: HandOver): Promise<{ note: string; snap?: Snapshot } | null> {
     this.codePassed = false;
+    // A bank's OTP or approval during a payment: once past it, the page's payment state (done, failed, still processing,
+    // waited for) is the note; never the sign-in's after-code reload (a payment page is never reloaded).
+    const flow = PAY_STEP_CATEGORIES.has(x.c.category) && this.payFlow();
+    if (flow) {
+      const out = await this.handOverOnce(x);
+      if (!out) return out;
+      const after = await this.payAfterHandOff(flow, true).catch(() => null);
+      return after ? { note: [out.note, after].filter(Boolean).join(" "), ...(out.snap ? { snap: out.snap } : {}) } : out;
+    }
     const out = await this.handOverOnce(x);
     if (this.codePassed) this.flows.accepted(siteOf(x.host));
     if (!out || !this.codePassed || x.c.category !== "otp") return out;
@@ -7174,7 +7252,10 @@ export class Agent {
         return { note: usedUpBrief(site, words) };
       }
     }
-    if (c.category === "otp" || c.category === "magic_link") this.flows.codeSent(siteOf(host));
+    // A bank's OTP or app approval during a payment (pay-flow.ts) is the person's own consent to it: never typed from a
+    // saved authenticator key, a recovery code or their inbox, and never a sign-in step.
+    const payOtp = !!this.payFlow() && PAY_STEP_CATEGORIES.has(c.category);
+    if (!payOtp && (c.category === "otp" || c.category === "magic_link")) this.flows.codeSent(siteOf(host));
     const key = promptKey(this.page.url);
     // A prompt that was passed is over: the same address asking again later (a re-check) is a new prompt.
     const passed = () => {
@@ -7183,7 +7264,7 @@ export class Agent {
       this.personCode.delete(key);
     };
     const channel: CodeChannel = codePage ? codeChannel({ hint: c.input?.hint, label: c.input?.label, near: nearText(cur, c.input?.fieldRefs) }) : "unknown";
-    if (c.category === "otp") {
+    if (c.category === "otp" && !payOtp) {
       const t = await this.totpStep(c, before, cur, host, channel, event);
       if ("done" in t) {
         passed();
@@ -7249,7 +7330,7 @@ export class Agent {
     let stopAuto: (() => void) | null = null;
     // A code with no field to type it into is not taken (a saved recovery code would be spent for nothing),
     // nor a second saved recovery code on a site in one run: a revisited prompt goes to the person.
-    if (codePage && this.opts.codeSource && (kind === "link" || c.input?.fieldRefs?.length) && !(channel === "recovery" && this.recoveryTried.has(siteOf(host)))) {
+    if (codePage && !payOtp && this.opts.codeSource && (kind === "link" || c.input?.fieldRefs?.length) && !(channel === "recovery" && this.recoveryTried.has(siteOf(host)))) {
       let since = this.codeSince(host);
       for (let round = 0; round < 2; round++) {
         const t0 = Date.now();
@@ -7315,7 +7396,22 @@ export class Agent {
       autoUsed = f;
     });
     const out = await this.handOff(
-      { id: `iv${++this.interventionSeq}`, category: c.category, vendor: c.vendor, needs: c.needs, input: c.input, displayNumber: c.displayNumber, url: this.secrets.scrub(this.page.url), host, title: cur.title, message, screenshot: shot, autoResume: true, ...(codePage ? { acceptsResend: true } : {}) },
+      {
+        id: `iv${++this.interventionSeq}`,
+        category: payOtp ? "payment_3ds" : c.category,
+        vendor: c.vendor,
+        needs: c.needs,
+        input: c.input,
+        displayNumber: c.displayNumber,
+        url: this.secrets.scrub(this.page.url),
+        host,
+        title: cur.title,
+        message: payOtp ? this.payOtpMessage(c.needs, cur) : message,
+        screenshot: shot,
+        autoResume: true,
+        ...(codePage || (payOtp && c.needs === "code") ? { acceptsResend: true } : {}),
+        ...(payOtp ? { pay: this.payOtpAsk(c.needs, cur) } : {}),
+      },
       before,
       cur,
       true,
@@ -8521,22 +8617,421 @@ export class Agent {
     );
   }
 
+  // ------------------------------------------------------------------ the pay step (pay-flow.ts)
+
+  /** The pay step under way, while it lasts (`PAY_FLOW_MS`). */
+  private payFlow(): PayFlowState | null {
+    const f = this.shared.pay;
+    if (!f) return null;
+    if (Date.now() - f.startedAt > PAY_FLOW_MS) {
+      this.endPayFlow("unknown");
+      return null;
+    }
+    return f;
+  }
+
+  /** Start a pay step on `site` with the way the person picked: its details may be typed on the site and where its checkout leads. */
+  private startPayFlow(site: string, o: Partial<PayFlowState>): PayFlowState {
+    const f: PayFlowState = { site, hosts: new Set([safeHost(this.page.url), site]), startedAt: Date.now(), handed: new Set(), ...o };
+    this.shared.pay = f;
+    return f;
+  }
+
+  /** The pay step is over: reported once (the way used, what the page said), card details forgotten, the recording back on. */
+  private endPayFlow(outcome: "done" | "failed" | "pending" | "unknown", words?: string): void {
+    const f = this.shared.pay;
+    if (!f) return;
+    if (!f.reported) {
+      f.reported = true;
+      this.opts.onPayResult?.({ site: f.site, ...(f.method ? { method: f.method } : {}), ...(f.methodId ? { methodId: f.methodId } : {}), outcome, ...(words ? { words: clip(words, 160) } : {}) });
+    }
+    if (outcome === "pending") return;
+    this.shared.pay = undefined;
+    for (const n of ["pay.card_number", "pay.card_expiry", "pay.card_exp_month", "pay.card_exp_year", "pay.card_exp_yy", "pay.card_cvv", "pay.card_name"]) this.secrets.expireNow?.(n);
+    if (f.cardGiven) this.opts.onPrivateScreen?.(false);
+  }
+
+  /** Whether `host` is the pay step's: its site, a page its checkout led to, or a frame drawn in such a page (the top page's). */
+  private payHostOk(host: string): boolean {
+    const f = this.payFlow();
+    if (!f) return false;
+    const inFlow = (h: string) => !!h && (f.hosts.has(h) || siteOf(h) === f.site);
+    return inFlow(host) || inFlow(safeHost(this.page.url));
+  }
+
+  /** A page the pay step's own page led to by a click, a press or a redirect (never the model's navigate) joins it. */
+  private payFollow(name: ToolName, urlBefore: string): void {
+    const f = this.payFlow();
+    if (!f || name === "navigate" || name === "go_back") return;
+    const from = safeHost(urlBefore);
+    const to = safeHost(this.page.url);
+    if (to && to !== from && (f.hosts.has(from) || siteOf(from) === f.site)) f.hosts.add(to);
+  }
+
+  /** A bank's step during a payment, for the person's card: the code to enter, or the approval in their bank's app. */
+  private payOtpAsk(needs: Interruption["needs"], cur?: Snapshot): PayAsk {
+    const f = this.payFlow()!;
+    // An approval on the person's device during a payment: a request in their UPI app when the page says so (with the
+    // UPI ID it went to and the page's timer), else their bank's app.
+    const read = needs === "approve_on_device" && cur ? readPayStage(cur.nodes, this.secrets.scrub(pageText(cur, { maxChars: 8_000, overlaysFirst: true }))) : null;
+    if (read?.state === "upi_request") {
+      const method = read.vpa ? `UPI ${read.vpa.split("@")[0]!.slice(0, 2)}•••@${read.vpa.split("@")[1] ?? ""}` : f.method;
+      return { stage: "upi_request", site: f.site, ...(f.amount ? { amount: f.amount } : {}), ...(method ? { method } : {}), ...(read.secondsLeft ? { until: Date.now() + read.secondsLeft * 1000 } : {}) };
+    }
+    const stage = needs === "code" ? "otp" : needs === "approve_on_device" ? "bank_app" : "redirect";
+    return { stage, site: f.site, ...(f.amount ? { amount: f.amount } : {}), ...(f.method ? { method: f.method } : {}) };
+  }
+
+  private payOtpMessage(needs: Interruption["needs"], cur?: Snapshot): string {
+    const f = this.payFlow()!;
+    const amount = f.amount ? ` ${f.amount}` : "";
+    const ask = this.payOtpAsk(needs, cur);
+    if (ask.stage === "upi_request") return `A payment request${amount} was sent to ${ask.method ?? "your UPI app"}: approve it in your UPI app.`;
+    return needs === "code"
+      ? `Your bank asks for the OTP it sent you to confirm the payment${amount} on ${f.site}${f.method ? ` (${f.method})` : ""}. Enter it here; it is typed into the bank's page for you.`
+      : needs === "approve_on_device"
+        ? `Approve the payment${amount} on ${f.site} in your bank's app.`
+        : `Your bank asks you to confirm the payment${amount} on ${f.site}: finish it in the live view.`;
+  }
+
   /**
-   * A payment step only the person can take on the site's own page (kind "pay"): a UPI QR code to scan, an approval in
-   * their bank or UPI app, card details to type. They take it in the live view, and the run goes on once the page moves
-   * on from it (the site's confirmation) or they say it is done. 17 Nov: asked for "the QR", a run had no way to show it
-   * (no screenshot on a signed-in site) and asked the person to approve pressing Pay twice instead.
+   * Before a pay step's placeholder is typed (`{{pay.*}}`): it goes only into the field that takes it, only on the pay
+   * step's pages, and only once the person picked how to pay; a CVV is asked of the person when the page wants it. A
+   * refusal, or null to go on (the host then allowed for the names).
+   */
+  private async payBeforeType(text: string, host: string, node: SnapNode | undefined): Promise<ToolOutcome | null> {
+    const names = [...text.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g)].map((m) => m[1]!).filter(isPayPlaceholder);
+    if (!names.length) return null;
+    const wrong = payFieldRefusal(names, node);
+    if (wrong) return refusal(wrong);
+    // A saved bank account's details (a refund or payout form) need no pay step: their field and their sites are enough.
+    if (names.every((n) => n.startsWith("pay.bank_"))) {
+      if (node) markSensitiveField(this.page, node);
+      return null;
+    }
+    let f = this.payFlow();
+    if (!f && (this.opts.askPay || this.opts.askUser)) {
+      // A page that takes the details before its pay button shows (a UPI ID field with "Verify and pay"): the person picks
+      // how to pay now, on the same card (their pick is their yes), and the details come from that.
+      const seen = this.turnSnapshot ?? this.lastSnapshot;
+      const total = seen ? totalFromText(pageText(seen, { maxChars: 8_000, overlaysFirst: true })) : null;
+      const target = `<button>Pay${total ? ` ${total.text}` : ""}</button>`;
+      // Whether a pay step here still needs the person's yes (their words may have approved it): the policy's own answer.
+      const probe = await Promise.resolve(this.policy.check({ tool: "click", input: { ref: "pay" }, url: this.page.url, target, task: this.currentTask, pageTotal: async () => total })).catch(() => null);
+      const way = await this.payWay(this.currentTask, target, !(probe?.kind === "allow" && probe.write === "pay"));
+      if (way.kind === "stop") return ok(way.note, "pay: not now");
+      f = this.payFlow();
+      if (f && way.kind === "select") return ok(`${way.note} (The field you were filling is the next step: type the placeholder now.)`, "pay: method chosen");
+    }
+    if (!f) return refusal(`Not typed: ${names.map((n) => `{{${n}}}`).join(", ")} ${names.length > 1 ? "are" : "is"} given only once the person has picked how to pay: press the pay button, the system asks them.`);
+    if (!this.payHostOk(host)) return refusal(`Refused: payment details go only into the payment pages ${f.site}'s own checkout led to, and ${host} is not one of them. Do not type them here.`);
+    if (names.includes("pay.card_cvv") && !this.secrets.names().includes("pay.card_cvv")) {
+      const cvv = await this.askCvv(f);
+      if (!cvv) return ok(`The person did not give the CVV for ${f.method ?? "the card"}. Do not press the pay button: call done(success=false) saying the order is waiting at ${f.site}'s payment step for the card's CVV.`, "pay: no CVV");
+      this.secrets.addEphemeral("pay.card_cvv", cvv, [f.site, `*.${f.site}`], 10 * 60_000, { bounded: true });
+    }
+    const missing = names.filter((n) => !this.secrets.names().includes(n));
+    if (missing.length) return refusal(`Not typed: ${missing.map((n) => `{{${n}}}`).join(", ")} ${missing.length > 1 ? "were" : "was"} not given for this payment. Use only the placeholders the person's pick gave you.`);
+    for (const n of names) this.secrets.allowHost(n, host);
+    // The field's value stays out of every later capture, whatever type the page gives it.
+    if (node) markSensitiveField(this.page, node);
+    return null;
+  }
+
+  /** The card's CVV, asked of the person when the payment page wants it (never kept). */
+  private async askCvv(f: PayFlowState): Promise<string | null> {
+    if (!this.opts.askUser) return null;
+    const label = f.method ?? "your card";
+    const a = await this.opts.askUser(`CVV for ${label}`, { secret: true, pay: { stage: "cvv", site: f.site, method: label, ...(f.amount ? { amount: f.amount } : {}) } });
+    const v = (a ?? "").replace(/\s/g, "");
+    if (!/^\d{3,4}$/.test(v)) return null;
+    f.cvvGiven = true;
+    return v;
+  }
+
+  /** The card the person typed for this payment, as the pay step's placeholders (never kept: they expire with it). */
+  private giveCard(f: PayFlowState, c: NonNullable<PayAnswer["card"]>): void {
+    const hosts = [f.site, `*.${f.site}`];
+    const ttl = 15 * 60_000;
+    const mm = String(c.expMonth).padStart(2, "0");
+    const yyyy = String(c.expYear < 100 ? 2000 + c.expYear : c.expYear);
+    const yy = yyyy.slice(-2);
+    this.secrets.addEphemeral("pay.card_number", c.number.replace(/\D/g, ""), hosts, ttl);
+    this.secrets.addEphemeral("pay.card_expiry", `${mm}/${yy}`, hosts, ttl);
+    this.secrets.addEphemeral("pay.card_exp_month", mm, hosts, ttl);
+    this.secrets.addEphemeral("pay.card_exp_year", yyyy, hosts, ttl, { bounded: true });
+    this.secrets.addEphemeral("pay.card_exp_yy", yy, hosts, ttl);
+    if (c.cvv) {
+      this.secrets.addEphemeral("pay.card_cvv", c.cvv, hosts, 10 * 60_000, { bounded: true });
+      f.cvvGiven = true;
+    }
+    if (c.name?.trim()) this.secrets.addEphemeral("pay.card_name", c.name.trim(), hosts, ttl);
+    f.cardGiven = true;
+    // Card details on screen: the run's recording leaves those frames out until the pay step ends.
+    this.opts.onPrivateScreen?.(true);
+  }
+
+  /**
+   * The way to pay, at the pay step (30 Nov; pay-flow.ts). The page's own ways (the site's saved cards and UPI IDs
+   * among them), the person's saved ones the page can take, and their words make one choice: asked on the person's
+   * payment card with the amount and the site when the step still needs their yes, or their words name no single way
+   * and there is a choice to make; their pick is their yes. "approved": press now (picked, already selected); "select":
+   * the model selects their pick (and types the details it got) and presses again; "stop": not now; "none": nothing to
+   * ask (the policy's decision stands).
+   */
+  private async payWay(task: string, target: string | undefined, needsYes: boolean): Promise<{ kind: "none" | "approved" } | { kind: "select" | "stop"; note: string }> {
+    const host = safeHost(this.page.url);
+    const site = siteOf(host);
+    if (this.payChosen.has(site)) return { kind: "approved" };
+    const words = this.opts.personWords ?? ownWordsOf(task);
+    const snap = this.turnSnapshot ?? this.lastSnapshot;
+    const nodes = snap?.nodes ?? [];
+    const ways = payWays(nodes);
+    const saved = this.opts.payMethods ? [...(await Promise.resolve(this.opts.payMethods()).catch(() => [] as SavedPayMethod[]))] : [];
+    const ch = payChoices(ways, saved, words, { upiEntry: !!upiField(nodes), cardEntry: !!cardField(nodes) });
+    const amount = target ? parseMoney(target)?.text : undefined;
+    // A step the policy reads as paying with no way to pay on its page and no amount on it ("Buy now" on a product page,
+    // before the checkout): no payment card; the approval stays the plain one, and the way is asked where it is paid.
+    if (!ch.options.length && !ch.allowNew.upi && !amount) return { kind: "none" };
+    const many = ch.options.length + (ch.allowNew.upi ? 1 : 0) >= 2;
+    const ask = needsYes || (!ch.named && !ch.namedUpi && (many || ch.narrowed));
+    if (!ask) {
+      if (ch.named) return this.payPicked(site, ch.named, ch, {});
+      if (ch.namedUpi) return this.payPicked(site, null, ch, { upi: ch.namedUpi });
+      return { kind: "none" };
+    }
+    if (!this.opts.askPay && !this.opts.askUser) return { kind: "none" };
+    const failed = this.shared.pay?.site === site ? undefined : this.payFailedOn.get(site);
+    this.payFailedOn.delete(site);
+    const options = ch.options.map((o) => ({ ...o }));
+    const answer = this.opts.askPay
+      ? await this.opts.askPay({ stage: "method", site, ...(amount ? { amount } : {}), options, ...(Object.keys(ch.allowNew).length ? { allowNew: ch.allowNew } : {}), ...(failed ? { failed } : {}) })
+      : await this.payByText(site, amount, options);
+    if (!answer || answer.choice === "not_now") {
+      return { kind: "stop", note: `The person chose not to pay now. Do not press the pay or order button: call done(success=false) saying the order is ready at ${site}'s payment step, with its total and the ways to pay it offers.` };
+    }
+    if (answer.choice === "approve") {
+      this.payChosen.set(site, "approved");
+      const rec = options.find((o) => o.recommended);
+      this.startPayFlow(site, { ...(amount ? { amount } : {}), ...(rec ? { method: rec.label, kind: rec.kind } : {}) });
+      return { kind: "approved" };
+    }
+    if (answer.choice === "new_upi") {
+      const vpa = (answer.upi ?? "").trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9._-]{1,255}@[a-z][a-z0-9]{1,63}$/.test(vpa)) return { kind: "stop", note: `The UPI ID the person gave could not be used. Do not press the pay button: call done(success=false) saying the order is waiting at ${site}'s payment step.` };
+      return this.payPicked(site, null, ch, { upi: vpa, ...(amount ? { amount } : {}) });
+    }
+    const picked = options.find((o) => o.id === answer.choice);
+    if (!picked) return { kind: "stop", note: `The person's choice could not be matched to the page's ways to pay. Do not press the pay button: call done(success=false) saying the order is waiting at ${site}'s payment step.` };
+    return this.payPicked(site, picked, ch, { ...(amount ? { amount } : {}), ...(answer.card ? { card: answer.card, saveOnSite: !!answer.saveOnSite } : {}) });
+  }
+
+  /** The old card of the page's own choices as a text question, for a host with no payment card (`askPay`). */
+  private async payByText(site: string, amount: string | undefined, options: PayChoice[]): Promise<PayAnswer | null> {
+    if (!options.length) {
+      const a = await this.opts.askUser!(`Pay${amount ? ` ${amount}` : ""} on ${site}?`, { approval: true });
+      return a && /^y(es)?$/i.test(a.trim()) ? { choice: "approve" } : null;
+    }
+    const a = await this.opts.askUser!(`How should I pay${amount ? ` ${amount}` : ""} on ${site}? Your message did not say, and ${site} offers these.`, { fields: [{ label: "Pay with", options: [...options.map((o) => o.label), NOT_NOW] }], approval: true });
+    const said = (/Answer:\s*(.+)/.exec(a ?? "")?.[1] ?? a ?? "").trim();
+    if (!said || /^\(leave this blank\)$/i.test(said) || said.toLowerCase() === NOT_NOW.toLowerCase()) return null;
+    const lower = said.toLowerCase();
+    const o = options.find((x) => x.label.toLowerCase() === lower) ?? options.find((x) => lower.includes(x.label.toLowerCase()) || x.label.toLowerCase().includes(lower));
+    return o ? { choice: o.id } : null;
+  }
+
+  /**
+   * Act on the way picked (by the person, or named by their words): the details it needs become the pay step's
+   * placeholders (a saved UPI ID; a card typed for this payment, asked on the card form; nothing for the site's own saved
+   * way), and the model is told what to select and type before pressing again.
+   */
+  private async payPicked(site: string, picked: PayChoice | null, ch: ReturnType<typeof payChoices>, o: { upi?: string; amount?: string; card?: PayAnswer["card"]; saveOnSite?: boolean }): Promise<{ kind: "approved" } | { kind: "select" | "stop"; note: string }> {
+    const e = picked ? ch.of.get(picked.id) : undefined;
+    const way = e?.way;
+    const savedM = e?.saved;
+    const label = savedM?.label ?? picked?.label ?? (o.upi ? `UPI ${o.upi.split("@")[0]!.slice(0, 2)}•••@${o.upi.split("@")[1] ?? ""}` : "the way picked");
+    const kind: PayKind = picked?.kind ?? "upi";
+    const f = this.startPayFlow(site, { ...(o.amount ? { amount: o.amount } : {}), method: label, ...(savedM ? { methodId: savedM.id } : {}), kind });
+    this.payChosen.set(site, label);
+    const stop = (why: string) => ({ kind: "stop" as const, note: `${why} Do not press the pay button: call done(success=false) saying the order is waiting at ${site}'s payment step.` });
+    // A UPI ID to type: the one the person gave now, or their saved one (only on the site's own payment pages).
+    if (o.upi || (savedM?.kind === "upi" && !way)) {
+      let vpa = o.upi;
+      if (!vpa && savedM) {
+        const v = await this.opts.payValues?.(savedM.id).catch(() => null);
+        if (v?.kind === "upi") vpa = v.vpa;
+      }
+      if (!vpa) return stop("The saved UPI ID could not be read.");
+      this.secrets.addEphemeral("pay.upi_id", vpa, [site, `*.${site}`], PAY_FLOW_MS);
+      return { kind: "select", note: pickNote({ label, ...(way?.ref ? { ref: way.ref } : {}), kind: "upi", source: savedM ? "saved" : "page", upi: true }) };
+    }
+    // A card typed for this payment: a pilotfish card label (its number is never kept), or the page's new-card way.
+    if (kind === "card" && !way?.saved && !(way && savedM)) {
+      let card = o.card;
+      if (!card) {
+        const a = this.opts.askPay ? await this.opts.askPay({ stage: "card", site, ...(o.amount ? { amount: o.amount } : {}), ...(savedM?.card ? { cardFor: { last4: savedM.card.last4, network: savedM.card.network, exp: savedM.card.exp, ...(savedM.card.name ? { name: savedM.card.name } : {}) } } : {}) }) : null;
+        if (!a?.card) return stop(`The person did not give the card's details for this payment${this.opts.askPay ? "" : " (no secure card form here)"}.`);
+        card = a.card;
+        o.saveOnSite = !!a.saveOnSite;
+      }
+      const digits = card.number.replace(/\D/g, "");
+      if (digits.length < 12 || digits.length > 19) return stop("The card number the person gave could not be used.");
+      if (savedM?.card && !digits.endsWith(savedM.card.last4)) return stop(`The card number given does not end in ${savedM.card.last4}, the saved card's last 4.`);
+      f.method = savedM?.label ?? `Card ••${digits.slice(-4)}`;
+      this.giveCard(f, card);
+      return { kind: "select", note: pickNote({ label: f.method, ...(way?.ref ? { ref: way.ref } : {}), kind: "card", source: "page", card: true, saveOnSite: !!o.saveOnSite }) };
+    }
+    // Net banking with the person's bank.
+    if (kind === "netbanking") {
+      const bank = savedM?.bank?.bankName;
+      const nb = way ?? ch.options.map((c) => ch.of.get(c.id)?.way).find((w) => w?.kind === "netbanking");
+      return { kind: "select", note: pickNote({ label, ...(nb?.ref ? { ref: nb.ref } : {}), kind: "netbanking", source: "page", ...(bank ? { bank } : {}) }) };
+    }
+    // One of the page's own ways (the site's saved card or UPI ID among them): select it (already selected: press now).
+    if (way?.checked && !(kind === "card" && way.saved)) return { kind: "approved" };
+    return { kind: "select", note: pickNote({ label: way?.label ?? label, ...(way?.ref ? { ref: way.ref } : {}), kind, source: way?.saved ? "site" : "page" }) };
+  }
+
+  /**
+   * After an action while a pay step is under way, or after its press: the page's payment state, handed to the person at
+   * once on their card when it is theirs (a QR to scan, a request in their UPI app, an approval in their bank app, a bank's
+   * sign-in), each once a page; a page that says done or failed ends the pay step. Returns a note for the model, or null.
+   */
+  private async payStageCheck(force = false): Promise<string | null> {
+    const f = this.payFlow();
+    if (!f && !force) return null;
+    const snap = await captureSnapshot(this.page, { viewportBand: Infinity, ...(this.lastSnapshot ? { previous: this.lastSnapshot } : {}) }).catch(() => null);
+    if (!snap?.nodes) return null;
+    const text = this.secrets.scrub(pageText(snap, { maxChars: 8_000, overlaysFirst: true }));
+    const read = readPayStage(snap.nodes, text);
+    if (!read) return null;
+    const site = f?.site ?? siteOf(safeHost(this.page.url));
+    if (read.state === "done") {
+      this.endPayFlow("done", read.words);
+      return null;
+    }
+    if (read.state === "failed") {
+      this.payFailedOn.set(site, clip(read.words ?? "the payment failed", 120));
+      // Another try is the person's pick again: the payment card comes back, saying what failed.
+      this.payChosen.delete(site);
+      this.endPayFlow("failed", read.words);
+      return `The payment did not go through: the page says "${clip(read.words ?? "payment failed", 120)}". Do not press pay again by yourself: report it with what the page offers (try again, another way to pay). Pressing it again asks the person first.`;
+    }
+    if (read.state === "pending") return null;
+    const key = `${this.page.documentSeq}|${read.state}`;
+    const flow = f ?? this.startPayFlow(site, {});
+    if (flow.handed.has(key)) return null;
+    flow.handed.add(key);
+    const out = await this.handPayStage(read, snap, flow);
+    return out;
+  }
+
+  /** Hand a payment state to the person on its own card, wait for the page to move on, then read what it says. */
+  private async handPayStage(read: PayStageRead, snap: Snapshot, f: PayFlowState): Promise<string | null> {
+    if (!this.opts.onIntervention) return null;
+    const host = safeHost(this.page.url);
+    const stage = read.state === "qr" ? "qr" : read.state === "upi_request" ? "upi_request" : read.state === "bank_app" ? "bank_app" : "netbanking";
+    const until = read.secondsLeft ? Date.now() + read.secondsLeft * 1000 : undefined;
+    let qr: string | undefined;
+    if (stage === "qr") {
+      const n = qrNode(snap.nodes);
+      const rect = n?.rect;
+      if (rect) {
+        const pad = 12;
+        qr = await this.page
+          .screenshot({ format: "png", clip: { x: Math.max(0, rect.x - pad), y: Math.max(0, rect.y - pad), width: rect.width + pad * 2, height: rect.height + pad * 2 } })
+          .then((b) => `data:image/png;base64,${b.toString("base64")}`)
+          .catch(() => undefined);
+      }
+    }
+    const upiLink = stage === "qr" ? upiLinkOf(snap.nodes, pageText(snap, { maxChars: 20_000 })) : undefined;
+    const method = stage === "upi_request" && read.vpa ? `UPI ${read.vpa.split("@")[0]!.slice(0, 2)}•••@${read.vpa.split("@")[1] ?? ""}` : f.method;
+    const pay: PayAsk = { stage, site: f.site, ...(f.amount ? { amount: f.amount } : {}), ...(method ? { method } : {}), ...(until ? { until } : {}), ...(qr ? { qr } : {}), ...(upiLink ? { upiLink } : {}), ...(read.bank ? { bank: read.bank } : {}) };
+    const amount = f.amount ? ` ${f.amount}` : "";
+    const message =
+      stage === "qr" ? `Scan the QR code with any UPI app to pay${amount} on ${f.site}.` :
+      stage === "upi_request" ? `A payment request${amount} was sent to ${method ?? "your UPI app"}: approve it in your UPI app.` :
+      stage === "bank_app" ? `Approve the payment${amount} on ${f.site} in your bank's app.` :
+      `Sign in to your bank in the live view to pay${amount} on ${f.site}; pilotfish never types bank passwords.`;
+    const before = snap;
+    const startRead = await readPage(this.page, before);
+    const start = startRead.state === "known" ? startRead : null;
+    const event = (handled: InterruptionHandled, waitedMs?: number) =>
+      this.opts.onStep?.({ type: "interruption", category: "payment_3ds", needs: stage === "netbanking" ? "solve_in_live_view" : "approve_on_device", handled, host, ...(waitedMs !== undefined ? { waitedMs } : {}), signals: [`pay: ${stage}`], source: "classifier" });
+    event("asked");
+    const out = await this.handOff(
+      { id: `iv${++this.interventionSeq}`, category: "payment_3ds", needs: stage === "netbanking" ? "solve_in_live_view" : "approve_on_device", url: this.secrets.scrub(this.page.url), host, title: before.title, message, autoResume: true, pay },
+      start?.input ?? ({} as InterruptInput),
+      before,
+      true,
+    );
+    if (out.kind === "ended") {
+      const s = this.handOffEnded({ category: "payment_3ds" }, out, event);
+      return `${s.note} Do not try to get past it.`;
+    }
+    if (out.kind === "declined") {
+      event("unresolved", out.waitedMs);
+      this.endPayFlow("unknown", out.reason);
+      return `The person did not complete the payment (${out.reason ?? "no answer"}). Do not press pay again: call done(success=false) saying the order is waiting for their payment at ${f.site}, with the total.`;
+    }
+    event("resolved", out.waitedMs);
+    return this.payAfterHandOff(f);
+  }
+
+  /**
+   * After the person's part of a payment: a page still processing is waited for (a UPI status can take a minute or two),
+   * then read: done, failed, or what it shows. The note for the model.
+   */
+  private async payAfterHandOff(f: PayFlowState): Promise<string>;
+  private async payAfterHandOff(f: PayFlowState, quiet: true): Promise<string | null>;
+  private async payAfterHandOff(f: PayFlowState, quiet = false): Promise<string | null> {
+    const t0 = Date.now();
+    let read: PayStageRead | null = null;
+    while (Date.now() - t0 < PAY_PENDING_MS && !this.opts.signal?.aborted) {
+      const snap = await captureSnapshot(this.page, { viewportBand: Infinity }).catch(() => null);
+      read = snap ? readPayStage(snap.nodes, this.secrets.scrub(pageText(snap, { maxChars: 8_000, overlaysFirst: true }))) : null;
+      if (!read || read.state !== "pending") break;
+      await sleep(3_000);
+    }
+    if (read?.state === "done") {
+      this.endPayFlow("done", read.words);
+      return `The payment went through on ${f.site}: the page says "${clip(read.words ?? "", 120)}". Read the order or payment confirmation on the page (its number, total and status) and report it.`;
+    }
+    if (read?.state === "failed") {
+      this.payFailedOn.set(f.site, clip(read.words ?? "the payment failed", 120));
+      this.payChosen.delete(f.site);
+      this.endPayFlow("failed", read.words);
+      return `The payment did not go through: the page says "${clip(read.words ?? "payment failed", 120)}". Do not press pay again by yourself: report it with what the page offers (try again, another way to pay).`;
+    }
+    if (read?.state === "pending") {
+      this.endPayFlow("pending", "still processing");
+      return `The payment is still processing on ${f.site} after ${Math.round(PAY_PENDING_MS / 1000)} s. Do not press pay again or reload: report that it is processing, with the total, so the person checks their app or the site's orders.`;
+    }
+    if (quiet) return null;
+    return `The person finished their part of the payment on ${f.site}. Read the page below for the order or payment confirmation (its number, total and status), or what it asks next, and carry on; never press pay again unasked.`;
+  }
+
+  /**
+   * A payment step only the person can take, handed over by the model (kind "pay"): a QR code to scan, an approval in
+   * their UPI or bank app, card details, a bank's sign-in. The page's state is read first, so the person gets its own card
+   * (the QR itself, the request's UPI ID and timer); anything else goes to the live view. The run goes on once the page
+   * moves on (the site's confirmation) or they say it is done.
    */
   private async askPay(reason: string): Promise<ToolOutcome> {
     const host = safeHost(this.page.url);
     const label = "ask_user: pay";
     if (!this.opts.onIntervention) return err(`No person is available to complete the payment on ${host}. Call done(success=false) saying the order is waiting for their payment, and how to pay (the method the page shows).`);
+    const staged = await this.payStageCheck(true).catch(() => null);
+    if (staged) return await this.withEvidence(async () => undefined, label, () => staged, { settle: false });
     const before = this.lastSnapshot ?? (await captureSnapshot(this.page, { viewportBand: 1 }));
+    const f = this.payFlow();
+    const site = f?.site ?? siteOf(host);
     const event = (handled: InterruptionHandled, waitedMs?: number) =>
       this.opts.onStep?.({ type: "interruption", category: "payment_3ds", needs: "solve_in_live_view", handled, host, ...(waitedMs !== undefined ? { waitedMs } : {}), signals: [clip(reason, 120)], source: "ask_user" });
     event("asked");
     const startRead = await readPage(this.page, before);
     const start = startRead.state === "known" ? startRead : null;
+    const amount = f?.amount ?? parseMoney(reason)?.text;
     const out = await this.handOff(
       {
         id: `iv${++this.interventionSeq}`,
@@ -8545,8 +9040,9 @@ export class Agent {
         url: this.secrets.scrub(this.page.url),
         host,
         title: before.title,
-        message: `Please complete the payment on ${host} in the live view (scan the QR code, approve it in your app, or enter your card details there); the run carries on once it goes through. ${clip(reason, 200)}`,
+        message: `Please complete the payment on ${host} in the live view (scan the QR code, approve it in your app, or finish it there); the run carries on once it goes through. ${clip(reason, 200)}`,
         autoResume: !!start,
+        pay: { stage: "redirect", site, ...(amount ? { amount } : {}), ...(f?.method ? { method: f.method } : {}) },
       },
       start?.input ?? ({} as InterruptInput),
       before,
@@ -8558,50 +9054,13 @@ export class Agent {
     }
     if (out.kind === "declined") {
       event("unresolved", out.waitedMs);
+      if (f) this.endPayFlow("unknown", out.reason);
       return ok(`The person did not complete the payment on ${host}${out.reason ? ` (${out.reason})` : ""}. Do not press pay again: call done(success=false) saying the order is waiting for their payment.`, `${label} declined`);
     }
-    if (out.kind === "cleared") {
-      event("resolved", out.waitedMs);
-      return await this.withEvidence(async () => undefined, label, () => `The person completed the payment step on ${host}. Read the page below for the order or payment confirmation (its number, total and status) and carry on.`, { settle: false });
-    }
-    // They said it is done while the page has not moved on yet (a confirmation still loading): the page decides.
     event("resolved", out.waitedMs);
-    return await this.withEvidence(async () => undefined, label, () => `The person says they completed the payment on ${host}. The confirmation may take a moment: read the page below (reload or open the site's orders page if it has not changed) and report what it shows.`, { settle: false });
+    const note = f ? await this.payAfterHandOff(f) : `The person completed the payment step on ${host}. Read the page below for the order or payment confirmation (its number, total and status) and carry on.`;
+    return await this.withEvidence(async () => undefined, label, () => note, { settle: false });
   }
-
-  /**
-   * The way to pay, at the pay step (17 Nov): the person's words name none ("with UPI", "use the voucher", "any card"
-   * would), and the page offers two or more ways that can be picked now. Then they pick one on a card of the page's own
-   * choices, plus not paying yet, once a site per run; their pick is their yes to the step. "approved": go on and press
-   * (picked, and already the page's selection); "select": the model selects their pick first; "stop": not now; "none":
-   * nothing to ask (a way named, one or none on the page, nobody to ask), the step goes on as the policy said.
-   */
-  private async payWay(task: string, target: string | undefined): Promise<{ kind: "none" | "approved" } | { kind: "select" | "stop"; note: string }> {
-    const site = siteOf(safeHost(this.page.url));
-    if (this.payChosen.has(site)) return { kind: "approved" };
-    const words = this.opts.personWords ?? ownWordsOf(task);
-    if (!this.opts.askUser || payMethodNamed(words)) return { kind: "none" };
-    const snap = this.turnSnapshot ?? this.lastSnapshot;
-    const options = snap ? payOptions(snap.nodes) : [];
-    if (options.length < 2) return { kind: "none" };
-    const amount = target ? parseMoney(target)?.text : undefined;
-    const answer = await this.opts.askUser(`How should I pay${amount ? ` ${amount}` : ""} on ${site}? Your message did not say, and ${site} offers these.`, {
-      fields: [{ label: "Pay with", options: [...options.map((o) => o.label), NOT_NOW] }],
-      approval: true,
-    });
-    const said = (/Answer:\s*(.+)/.exec(answer ?? "")?.[1] ?? answer ?? "").trim();
-    if (!said || /^\(leave this blank\)$/i.test(said) || said.toLowerCase() === NOT_NOW.toLowerCase()) {
-      return { kind: "stop", note: `The person chose not to pay now. Do not press the pay or order button: call done(success=false) saying the order is ready at ${site}'s payment step, with its total and the ways to pay it offers.` };
-    }
-    const picked = pickedOption(said, options);
-    this.payChosen.set(site, picked.label);
-    if (picked.option?.checked) return { kind: "approved" };
-    return {
-      kind: "select",
-      note: `The person chose to pay with "${picked.label}". Select that on this page${picked.option?.ref ? ` (${picked.option.ref})` : ""}, check the total, then press the pay button again: it goes through without asking. Do not ask about the way to pay again.`,
-    };
-  }
-
   /** A site offers a passkey (kind "passkey"): the person decides once per site whether pilotfish keeps one. */
   private async askPasskey(reason: string): Promise<ToolOutcome> {
     const host = safeHost(this.page.url);
