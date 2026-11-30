@@ -58,7 +58,7 @@ export interface PayAsk {
   options?: PayChoice[];
   allowNew?: { upi?: boolean; card?: boolean };
   failed?: string;
-  /** A way the person's words name that the page does not offer ("swiggy.com doesn't offer UPI here"): said on the card. */
+  /** A way the person's words name that the page does not offer ("shop.example doesn't offer UPI here"): said on the card. */
   note?: string;
   cardFor?: { last4?: string; network?: string; name?: string; exp?: string };
 }
@@ -414,7 +414,7 @@ const KIND_WORDS: ReadonlyArray<readonly [PayKind[], RegExp]> = [
 const KIND_NAME: Partial<Record<PayKind, string>> = { cod: "cash on delivery", upi_qr: "a UPI QR", upi: "UPI", netbanking: "net banking", paylater: "pay later", emi: "EMI", giftcard: "gift cards", balance: "a balance or credits", wallet: "that wallet", paypal: "PayPal", apple_pay: "Apple Pay", google_pay: "Google Pay", card: "cards" };
 
 /**
- * What the person's words ask to pay with that none of the choices is, as their card says it: "swiggy.com doesn't offer
+ * What the person's words ask to pay with that none of the choices is, as their card says it: "shop.example doesn't offer
  * UPI here." (30 Nov: a desktop checkout lists no UPI; asked to pay by UPI, the card showed the other ways with no word
  * of it). "" when every way the words name is offered, or they name none.
  */
