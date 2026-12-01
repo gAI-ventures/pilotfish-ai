@@ -35,6 +35,25 @@ pages at the same time, with the same judge:
 Method, every result row and other comparisons: [pilotfish.gai.ventures/benchmarks](https://pilotfish.gai.ventures/benchmarks)
 and [pilotfish vs Playwright MCP](https://pilotfish.gai.ventures/compare/playwright-mcp).
 
+## Run by Lightpanda's team
+
+Lightpanda's team ran the pilotfish open MCP (`@gaiventures/pilotfish-mcp@0.1.73`) against their own MCP server in
+their open [agent-benchmarks](https://github.com/lightpanda-io/agent-benchmarks) harness (30 Nov 2026): Claude Sonnet 4.6 in Claude Code with the browser MCP
+as its only tool, answer-key lookups blocked and benchmark copies filtered out of search results for both. The same
+GAIA accuracy and the same AssistantBench strict score; Lightpanda's MCP took fewer turns and less time per task on
+AssistantBench. Their numbers, as they posted them ([source](https://github.com/lightpanda-io/agent-benchmarks/issues/21#issuecomment-7273018020)):
+
+| As Lightpanda posted it | pilotfish | Lightpanda MCP |
+| --- | --- | --- |
+| GAIA Level 1 (53 tasks): accuracy | 86.8% | 86.8% |
+| GAIA Level 1: cost | $13.8 | $16.8 |
+| AssistantBench (33 tasks): strict | 66.7% | 66.7% |
+| AssistantBench: soft | 58.2% | 60.8% |
+| AssistantBench: turns per task | 51 | 42 |
+| AssistantBench: time per task | 420 s | 331 s |
+| AssistantBench: cost | $31.0 | $27.3 |
+
+
 ## Why pilotfish
 
 - **It clicks what it means to.** Tools act on refs from the page (`browser_click {ref: "e12"}`). If the element
