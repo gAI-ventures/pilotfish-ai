@@ -235,6 +235,7 @@ const server = {
       transport: { type: "stdio" },
       environmentVariables: [
         optional("PILOTFISH_HEADLESS", "1 hides the browser window (sign-ins and CAPTCHAs then cannot be done by hand)"),
+        optional("PILOTFISH_CONNECT", "Work in a browser you already run, signed in as you are (remote debugging on): chrome, edge, brave, auto, or a debugging address"),
         optional("PILOTFISH_ALLOWED_HOSTS", "Comma-separated hostname globs the browser may visit (default: any public host)"),
         optional("PILOTFISH_SECRETS", 'JSON of values typed as {{name}} placeholders, never shown to the model, e.g. {"pw": "..."}', true),
       ],

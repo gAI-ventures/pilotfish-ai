@@ -20,7 +20,7 @@ import { appendFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { configFromEnv, searchOn, type McpConfig } from "./config.js";
 import { checkQueryText, InvalidSchemaError, schemaCheck } from "./query-schema.js";
-import { BrowserSession, type PageCheck, type PageObstacle, type PageUnread, type SessionOptions } from "./session.js";
+import { BrowserSession, type CallChannel, type PageCheck, type PageObstacle, type PageUnread, type SessionOptions } from "./session.js";
 import { VERSION } from "./version.js";
 import { SEARCH_DEFAULT_RESULTS, searchEngineQuery, webSearch } from "./web-search.js";
 
@@ -291,6 +291,7 @@ function serverInstructions(config: McpConfig): string | undefined {
   const lines = [
     secrets.length ? `Secrets are typed as placeholders and never shown: ${secrets.map((n) => `{{${n}}}`).join(", ")}.` : "",
     config.allowedHosts.length ? `Navigation is limited to: ${config.allowedHosts.join(", ")}.` : "",
+    config.connect ? "This works in the user's own browser, signed in where they are: pilotfish opens a window of its own there. browser_tabs also lists the user's other tabs; work in one only when they ask." : "",
   ].filter(Boolean);
   return lines.length ? lines.join("\n") : undefined;
 }
@@ -307,6 +308,29 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
   const secretHint = secretNames.length ? ` Secrets: ${secretNames.map((n) => `{{${n}}}`).join(", ")}.` : "";
 
   const canElicit = (): boolean => !!mcp.server.getClientCapabilities()?.elicitation?.form;
+  /**
+   * The person behind this call, beyond questions: a notice while the call waits (a progress notification when the call
+   * asked for progress, and a log message), and a step done outside the browser (elicitation, when the client has it).
+   */
+  const channelFor = (extra: Extra): Omit<CallChannel, "asker"> => ({
+    notify: (message) => {
+      const token = extra._meta?.progressToken;
+      if (token !== undefined) void extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: 0, message } }).catch(() => undefined);
+      void mcp.server.sendLoggingMessage({ level: "notice", logger: "pilotfish", data: message }).catch(() => undefined);
+    },
+    ...(canElicit()
+      ? {
+          confirmDone: async (message: string, title: string) => {
+            const a = await mcp.server
+              .elicitInput({ message, requestedSchema: { type: "object", properties: { done: { type: "boolean", title } }, required: ["done"] } }, { relatedRequestId: extra.requestId, timeout: config.interventionTimeoutMs })
+              .catch(() => null);
+            return a?.action === "accept" && a.content?.["done"] !== false;
+          },
+        }
+      : {}),
+  });
+  /** Where the person does a step by hand: pilotfish's own window, or its window in their own browser (PILOTFISH_CONNECT). */
+  const handPlace = config.connect ? "pilotfish's window in their own browser" : "the pilotfish browser window";
 
   /** Questions (policy confirmations) for the person behind this call's client; undefined when it cannot ask. */
   const askerFor = (extra: Extra): ((question: string) => Promise<string | null>) | undefined =>
@@ -330,7 +354,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
   // the person does it there and the model calls browser_resume. A client that can ask the person itself (elicitation)
   // is asked to, and the call goes on when they are done. pilotfish never types passwords or codes it was not given
   // and never solves a CAPTCHA here; a bot check that clears by itself is waited out first.
-  const forWindow = (m: string) => m.replace(/in the live view/g, "in the pilotfish browser window").replace(/Please send the code, or type it/, "Please type the code");
+  const forWindow = (m: string) => m.replace(/in the live view/g, `in ${handPlace}`).replace(/Please send the code, or type it/, "Please type the code");
   const byHand = (o: PageObstacle) => o.needs === "solve_in_live_view" || o.needs === "login_in_live_view" || o.needs === "code" || o.needs === "credentials";
   const needsPerson = (o: PageObstacle, extraLine = ""): string =>
     [
@@ -338,7 +362,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
       extraLine,
       byHand(o) && config.headless
         ? `This browser is headless, so it cannot be done by hand here: get what you need another way (another site or page) when the task allows; otherwise tell the user, and that the pilotfish server needs PILOTFISH_HEADLESS=0 (a visible window) for steps like this one. Docs: ${DOCS}/open-settings`
-        : `Tell the user now, in your reply: what the page needs, and that the pilotfish browser window is open on it (${o.url}). Ask them to do it there and to tell you when it is done. Then call browser_resume: it waits for the page to move on and returns it.`,
+        : `Tell the user now, in your reply: what the page needs, and that ${handPlace} is open on it (${o.url}). Ask them to do it there and to tell you when it is done. Then call browser_resume: it waits for the page to move on and returns it.`,
       "Do not try to get past it yourself: pilotfish does not type passwords or codes it was not given, and does not solve CAPTCHAs.",
       byHand(o) && config.headless ? "" : `Docs: ${DOCS}/open`,
     ]
@@ -408,7 +432,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     if (canElicit() && !(byHand(o) && config.headless)) {
       const answer = await mcp.server
         .elicitInput(
-          { message: session.scrubReply(`${forWindow(o.message)} (${o.url})`), requestedSchema: { type: "object", properties: { done: { type: "boolean", title: "I have done it in the pilotfish browser window" } }, required: ["done"] } },
+          { message: session.scrubReply(`${forWindow(o.message)} (${o.url})`), requestedSchema: { type: "object", properties: { done: { type: "boolean", title: `I have done it in ${handPlace}` } }, required: ["done"] } },
           { relatedRequestId: extra.requestId, timeout: config.interventionTimeoutMs },
         )
         .catch(() => null);
@@ -677,7 +701,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
             unseen = false;
           }
           return r;
-        }),
+        }, channelFor(extra)),
       );
     }) as typeof cb;
     const t = mcp.registerTool(name, config, serialized);
@@ -721,7 +745,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
    * or other fixture value of the e2e tests in it (they check every later output for those).
    */
   const RECOVERY =
-    "To recover: a value on this page only may be gone from a fresh page (browser_navigate). A password typed into a password field stays guarded until browser_close, which starts a fresh browser for every client of this server (cookies and sign-ins are lost). A configured secret is guarded for the server's life: if most replies are withheld, the value may be too short to guard without matching ordinary text. Do not pad or replace the configured value while the real credential is unchanged: that would remove its protection. Where the service allows it, tell the user to change the real credential to a longer one at its source, then update PILOTFISH_SECRETS to match and restart the server; if the credential cannot be changed, its protection stays and such replies stay withheld.";
+    `To recover: a value on this page only may be gone from a fresh page (browser_navigate). A password typed into a password field stays guarded until browser_close, which ${config.connect ? "starts over for every client of this server (it closes pilotfish's tabs; the user's own browser keeps its cookies and sign-ins)" : "starts a fresh browser for every client of this server (cookies and sign-ins are lost)"}. A configured secret is guarded for the server's life: if most replies are withheld, the value may be too short to guard without matching ordinary text. Do not pad or replace the configured value while the real credential is unchanged: that would remove its protection. Where the service allows it, tell the user to change the real credential to a longer one at its source, then update PILOTFISH_SECRETS to match and restart the server; if the credential cannot be changed, its protection stays and such replies stay withheld.`;
   const unsafeOutput = (tool: string, r: CallToolResult, why = "It would show a secret value (a configured secret, or a password typed into a password field earlier in this session) in some form, and it cannot be shown without that value or without altering its refs, numbers or wording."): CallToolResult => {
     const verb: Record<string, string> = { browser_navigate: "navigate", browser_click: "click", browser_type: "type", browser_select: "select", browser_press: "key press", browser_scroll: "scroll", browser_wait: "wait" };
     // What the executor did is said apart from what it brought about on the page, which this reply cannot say.
@@ -820,7 +844,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
           notes.push(
             config.headless
               ? `BOT CHECK: ${wall} answered with a bot check, which this headless browser cannot pass. Do not wait or reload it: get what you need another way (${elsewhere}), or tell the user if only this site has it.`
-              : `BOT CHECK: ${wall} answered with a bot check. A person can pass it in the pilotfish browser window; otherwise get what you need another way (${elsewhere}).`,
+              : `BOT CHECK: ${wall} answered with a bot check. A person can pass it in ${handPlace}; otherwise get what you need another way (${elsewhere}).`,
           );
         }
       }
@@ -894,7 +918,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
       // A password typed into a password field may be in the pixels (a field that turned to text, an echo, a reveal
       // toggle), and pixels cannot be checked for it: no screenshot for the rest of this browser.
       if (session.hasTypedPasswords())
-        return unsafeOutput("browser_screenshot", { content: [] }, "A screenshot could show the password typed into a password field earlier in this browser, and its pixels cannot be checked for it; no screenshot is given until browser_close starts a fresh browser.");
+        return unsafeOutput("browser_screenshot", { content: [] }, `A screenshot could show the password typed into a password field earlier in this browser, and its pixels cannot be checked for it; no screenshot is given until browser_close ${config.connect ? "starts over" : "starts a fresh browser"}.`);
       const jpeg = await page.screenshot({ format: "jpeg", quality: 70 });
       const vp = page.browser.viewport;
       return { content: [{ type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" }, { type: "text", text: `Viewport ${vp.width}x${vp.height} CSS px. URL: ${session.scrubReply(page.url)}` }] };
@@ -1074,11 +1098,17 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     {
       title: "Continue after the person",
       description:
-        "When a result says NEEDS A PERSON (a sign-in, a one-time code or 2FA, a device approval, a CAPTCHA), tell the user in your reply what the page needs and that the pilotfish browser window is open on it; when they have done it there (or right after asking), call this and carry on: it waits until the page has moved on, then returns it. BLOCKED and STOP mean the site cannot be continued that way.",
+        `When a result says NEEDS A PERSON (a sign-in, a one-time code or 2FA, a device approval, a CAPTCHA${config.connect ? ", or the user's browser not reachable yet" : ""}), tell the user in your reply what ${config.connect ? "it" : "the page"} needs${config.connect ? ` (for a page, that ${handPlace} is open on it)` : ` and that ${handPlace} is open on it`}; when they have done it there (or right after asking), call this and carry on: it waits until the page has moved on${config.connect ? " or the browser is reachable" : ""}, then returns it. BLOCKED and STOP mean the site cannot be continued that way.`,
       inputSchema: Inputs.browser_resume,
       annotations: readOnly,
     },
     async (args) => {
+      // The user's own browser, not reachable yet (remote debugging off, or Allow not chosen): wait for it, then attach.
+      if (!session.launched && session.attached) {
+        const still = await session.attachWhenReady((args.timeout_s ?? 300) * 1_000);
+        if (still) return text(still, true);
+        return text(`Attached to ${session.browserLabel || "the user's browser"}. The page:\n${await pageNow()}`);
+      }
       if (!session.launched) return text("No browser is open. Next: browser_navigate to open one.", true);
       const wait = args.timeout_s ?? 300;
       const still = await untilClear(wait * 1_000, 1_500);
@@ -1101,12 +1131,35 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
 
   tool(
     "browser_tabs",
-    { title: "Tabs", description: "List the open tabs (the current one is marked). switch_to makes another tab current and returns its snapshot.", inputSchema: Inputs.browser_tabs, annotations: { ...readOnly, readOnlyHint: false, destructiveHint: false } },
+    {
+      title: "Tabs",
+      description: config.connect
+        ? "List pilotfish's tabs (the current one is marked), then the user's own tabs in their browser (u1, u2…). switch_to makes another tab current and returns its snapshot; a u id works in that tab of the user's, signed in as they are (only when they ask you to)."
+        : "List the open tabs (the current one is marked). switch_to makes another tab current and returns its snapshot.",
+      inputSchema: Inputs.browser_tabs,
+      annotations: { ...readOnly, readOnlyHint: false, destructiveHint: false },
+    },
     async (args, extra) => {
+      if (args.switch_to && session.attached && /^u\d+$/i.test(args.switch_to.trim())) {
+        const id = await session.adoptPersonTab(args.switch_to);
+        if (!id) return text(`No tab ${args.switch_to.trim()} of the user's is open now, or it is not one pilotfish may work in (an http(s) page on an allowed host). Call browser_tabs for the list as it is now.`, true);
+        return direct(extra, "switch_tab", { tab: id });
+      }
       if (args.switch_to) return direct(extra, "switch_tab", { tab: args.switch_to });
       await session.page();
-      const list = session.scrubReply(session.tabTable?.describe() ?? "");
-      return text(list ? list.split(" | ").join("\n") : "No open tabs.");
+      if (!session.attached) {
+        const list = session.scrubReply(session.tabTable?.describe() ?? "");
+        return text(list ? list.split(" | ").join("\n") : "No open tabs.");
+      }
+      const table = session.tabTable;
+      const ours = (table?.pages() ?? []).map((p) => `${table!.idOf(p)}${p === table!.current ? " (current)" : ""}${session.isPersonTab(p) ? " (the user's tab)" : ""} ${p.url}`);
+      const theirs = await session.personTabs();
+      const lines = [
+        ...ours,
+        // An untitled page has no title here (session.personTabs: its title would be its whole address).
+        ...(theirs.length ? ["", "The user's own tabs (switch_to one only when they ask you to work in it):", ...theirs.map((t) => `${t.id} ${t.url}${t.title ? ` | ${t.title}` : ""}`)] : []),
+      ];
+      return text(session.scrubReply(lines.join("\n")) || "No open tabs.");
     },
   );
 
@@ -1137,8 +1190,22 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
 
   tool(
     "browser_close",
-    { title: "Close the browser", description: "Only to start over: closes the browser, and the next call starts a fresh one (cookies and logins are gone). It closes by itself when the client disconnects.", inputSchema: Inputs.browser_close, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
-    async () => text((await session.close()) ? "Closed the browser." : "No browser was open."),
+    {
+      title: "Close the browser",
+      description: config.connect
+        ? "Only to start over: closes the tabs pilotfish opened in the user's browser and lets go of any tab of theirs it worked in (the browser, their tabs and sign-ins stay, and so does the connection: no new Allow); the next call opens a new pilotfish window. When the client disconnects, pilotfish's tabs are left open."
+        : "Only to start over: closes the browser, and the next call starts a fresh one (cookies and logins are gone). It closes by itself when the client disconnects.",
+      inputSchema: Inputs.browser_close,
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    async () =>
+      text(
+        (await session.close())
+          ? session.attached
+            ? `Closed pilotfish's tabs; ${session.browserLabel || "the user's browser"} stays open with the user's own tabs, still connected. The next call opens a new pilotfish window there.`
+            : "Closed the browser."
+          : "No browser was open.",
+      ),
   );
 
   pageToolEntry = tool(
@@ -1194,7 +1261,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     session,
     async close() {
       await mcp.close().catch(() => undefined);
-      if (ownsSession) await session.close();
+      if (ownsSession) await session.close({ clientGone: true });
     },
   };
 }

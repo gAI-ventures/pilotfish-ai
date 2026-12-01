@@ -39,6 +39,9 @@ On Windows, if the client cannot start `npx` directly, use `"command": "cmd"` an
 ## Optional settings (environment variables)
 
 - `PILOTFISH_HEADLESS=1` runs Chrome without a window.
+- `PILOTFISH_CONNECT=chrome` (or `edge`, `brave`, `auto`) works in the browser the user already runs, signed in as
+  they are, instead of a fresh one. The user first turns remote debugging on at `chrome://inspect/#remote-debugging`
+  (version 144 or later) and chooses Allow when the browser asks.
 - `PILOTFISH_CHROME=/path/to/chrome` picks the browser.
 
 The full list of tools and settings: https://pilotfish.gai.ventures/docs/open-settings and

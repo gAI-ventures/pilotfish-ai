@@ -28,6 +28,7 @@
     "agent/src/tabs.ts",
     "agent/src/tools.ts",
     "agent/src/usage.ts",
+    "browser/src/attach.ts",
     "browser/src/browser.ts",
     "browser/src/chrome-locale.ts",
     "browser/src/extensions.ts",

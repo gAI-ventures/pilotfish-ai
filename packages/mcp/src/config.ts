@@ -1,8 +1,9 @@
 // Server configuration from the environment. MCP clients start the server as a child process and
 // pass settings as env vars (Claude Code `-e`, Claude Desktop `"env"`), so everything lives here.
 //
-// This is the plain, local, open variant: a fresh browser on this machine, its own IP, nothing kept
-// between runs (no saved logins or site profiles), no proxy, bot-check handling or CAPTCHA solving,
+// This is the plain, local, open variant: a fresh browser on this machine (or, with PILOTFISH_CONNECT, the person's
+// own running browser), its own IP, nothing kept by pilotfish between runs (no saved logins or site profiles), no
+// proxy, bot-check handling or CAPTCHA solving,
 // and no model or API key of its own (the MCP client's model drives the browser). Those live in the
 // managed variant (pilotfish's hosted /mcp, packages/mcp-managed).
 //
@@ -11,6 +12,7 @@
 
 import { z } from "zod";
 import type { SecretSpec } from "@pilotfish/agent";
+import { attachSpecProblem } from "@pilotfish/browser";
 
 export interface McpConfig {
   /** Default: a window wherever one can be shown (hasDisplay), where the person signs in and solves CAPTCHAs; PILOTFISH_HEADLESS=1 hides it. */
@@ -32,6 +34,12 @@ export interface McpConfig {
   search?: boolean;
   /** KEENABLE_API_KEY: the keyed search endpoint and its own limits; unset = the keyless public one. */
   searchApiKey?: string;
+  /**
+   * PILOTFISH_CONNECT: work in a browser the person already runs instead of launching one (their own profile, signed in
+   * where they are): a browser by name (chrome, edge, brave, chromium, chrome-beta/dev/canary, or auto), its user data
+   * directory, or a debugging address (ws://…, http://host:port, host:port or a port). Unset: a fresh browser of its own.
+   */
+  connect?: string;
 }
 
 /** Whether browser_search is offered: PILOTFISH_SEARCH when set, else on unless the browser is limited to some sites. */
@@ -105,10 +113,16 @@ export function hasDisplay(env: Record<string, string | undefined>, platform: No
 export function configFromEnv(env: Record<string, string | undefined> = process.env, platform: NodeJS.Platform = process.platform): McpConfig {
   const secrets = parseSecrets(env["PILOTFISH_SECRETS"]);
   const timeout = Number(env["PILOTFISH_INTERVENTION_TIMEOUT_MS"]);
+  const connect = env["PILOTFISH_CONNECT"]?.trim() || undefined;
+  if (connect) {
+    const problem = attachSpecProblem(connect);
+    if (problem) throw new Error(`PILOTFISH_CONNECT ${problem}`);
+  }
   return {
     // Headed where a window can be shown (4 Nov: headless by default, a login or CAPTCHA the run asked about could not
-    // be done by hand until the server was restarted with PILOTFISH_HEADLESS=0); PILOTFISH_HEADLESS=1 hides it.
-    headless: flag(env["PILOTFISH_HEADLESS"], !hasDisplay(env, platform)),
+    // be done by hand until the server was restarted with PILOTFISH_HEADLESS=0); PILOTFISH_HEADLESS=1 hides it. A
+    // browser the person runs (PILOTFISH_CONNECT) is theirs, on their screen: never headless.
+    headless: connect ? false : flag(env["PILOTFISH_HEADLESS"], !hasDisplay(env, platform)),
     allowedHosts: parseHosts(env["PILOTFISH_ALLOWED_HOSTS"]),
     allowPrivateNetwork: flag(env["PILOTFISH_ALLOW_PRIVATE"], false),
     secrets,
@@ -116,5 +130,6 @@ export function configFromEnv(env: Record<string, string | undefined> = process.
     allowScreenshots: flag(env["PILOTFISH_ALLOW_SCREENSHOTS"], Object.keys(secrets).length === 0),
     ...(env["PILOTFISH_SEARCH"]?.trim() ? { search: flag(env["PILOTFISH_SEARCH"], true) } : {}),
     ...(env["KEENABLE_API_KEY"]?.trim() ? { searchApiKey: env["KEENABLE_API_KEY"].trim() } : {}),
+    ...(connect ? { connect } : {}),
   };
 }

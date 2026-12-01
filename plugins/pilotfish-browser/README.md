@@ -20,7 +20,9 @@ Cursor and VS Code: the install buttons in the [repository's README](https://git
 
 - Node.js 22 or later (the server starts with `npx -y @gaiventures/pilotfish-mcp`).
 - Google Chrome or Chromium on the same computer. Set `PILOTFISH_CHROME` to its path if it is somewhere unusual, and
-  `PILOTFISH_HEADLESS=1` to run it without a window.
+  `PILOTFISH_HEADLESS=1` to run it without a window. To work in the browser you already use, signed in as you are,
+  turn remote debugging on at `chrome://inspect/#remote-debugging` (version 144 or later) and set
+  `PILOTFISH_CONNECT=chrome` (or `edge`, `brave`, `auto`).
 
 ## Use it
 

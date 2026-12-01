@@ -1,7 +1,9 @@
 // @pilotfish/browser — launch and drive Chromium-family browsers over raw CDP. A host plugs its own browser code in
 // through the hooks below (setLaunchExtension, setInputDriver, Browser.route, Browser.contextProxy, Browser.inputProfile).
 export { launch, connect, findChromium, defaultArgs, launchFailureMessage, chromeVersionOf } from "./launcher.js";
-export type { LaunchOptions, LaunchedProcess } from "./launcher.js";
+export type { LaunchOptions, LaunchedProcess, ConnectOptions } from "./launcher.js";
+export { resolveAttachTarget, attachSpecProblem, attachSteps, userDataDir, devToolsActivePort, parseDevToolsActivePort, inspectPage, browserLabel, AttachError, DebuggingOffError, BROWSER_NAMES } from "./attach.js";
+export type { AttachTarget, BrowserName, ResolveOptions } from "./attach.js";
 export { setLaunchExtension, launchExtension } from "./extensions.js";
 export type { LaunchExtension, LaunchSpawn, LaunchDisplay, PreparedLaunch } from "./extensions.js";
 export { setInputDriver, inputDriver } from "./input-driver.js";

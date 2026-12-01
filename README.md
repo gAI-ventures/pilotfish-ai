@@ -16,6 +16,8 @@ after the first look only what changed, so an agent pays for each screen once.
   your own computer. Free, no account, no API key: your agent's own model reads each page and decides every step through
   the `browser_*` tools, and this server makes no model calls. A page that offers its own tools through
   [WebMCP](https://webmachinelearning.github.io/webmcp/) gets them listed with its snapshot, callable with `browser_page_tool`.
+  With `PILOTFISH_CONNECT` it works in the Chrome, Edge or Brave you already use, signed in as you are, in a window of
+  its own that never takes your other tabs unless you ask it to work in one.
 - **SDKs for TypeScript** (`@gaiventures/pilotfish` on npm) **and Python** (`pilotfish-ai` on PyPI, imported as `pilotfish`): drive Chrome on your machine from
   code with the same tools, or send whole tasks to pilotfish's cloud browser over its REST API (tasks, batches,
   identities, saved tasks and schedules, webhooks), with the same names in both languages.

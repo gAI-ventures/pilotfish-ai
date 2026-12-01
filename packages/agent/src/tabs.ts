@@ -40,8 +40,15 @@ export class TabManager {
   private readonly opening = new Map<string, number>();
   private readonly openingWaiters = new Set<() => void>();
 
+  /**
+   * A browser the person uses (attached to their own, ownTabsOnly): a tab with no opener link is never ours (they open
+   * tabs while we work, and Chrome may put one in our window), so none is waited for or followed.
+   */
+  private readonly openerOnly: boolean;
+
   constructor(page: Page) {
     this.cur = page;
+    this.openerOnly = !!page.browser.options?.ownTabsOnly;
     this.preexisting = new Set(page.browser.allPages().map((p) => p.targetId));
     this.add(page);
     this.offs.push(
@@ -72,7 +79,7 @@ export class TabManager {
       page.browser.root.on("Target.targetCreated", (e) => {
         const t = e.targetInfo;
         if (t.type !== "page" || this.preexisting.has(t.targetId)) return;
-        const ours = t.openerId ? this.tabs.some((x) => x.page.targetId === t.openerId) : Date.now() <= this.unlinkedUntil && t.browserContextId === this.tabs[0]?.page.targetInfo.browserContextId;
+        const ours = t.openerId ? this.tabs.some((x) => x.page.targetId === t.openerId) : !this.openerOnly && Date.now() <= this.unlinkedUntil && t.browserContextId === this.tabs[0]?.page.targetInfo.browserContextId;
         if (ours) this.opening.set(t.targetId, Date.now());
       }),
       page.browser.root.on("Target.targetDestroyed", (e) => this.opened(e.targetId)),
@@ -106,11 +113,29 @@ export class TabManager {
   /** Mark the span of one of our own actions: tabs opening without an opener link in it are ours. */
   expectTabs(ms: number): void {
     this.unlinkedUntil = Date.now() + ms;
+    // A person's own browser follows a tab their lent tab opens only while an action of ours runs (Browser.expectTabs).
+    this.cur.browser.expectTabs?.(ms);
+  }
+
+  /**
+   * Track a tab the session did not open itself (a person's own tab it was asked to work in, or a new window of its own
+   * in their browser): it gets an id and every tab hook, like a tab of ours. Returns its id.
+   */
+  adopt(page: Page): string {
+    this.preexisting.delete(page.targetId);
+    this.add(page);
+    return this.idOf(page)!;
+  }
+
+  /** The open tabs, oldest first. */
+  pages(): Page[] {
+    return this.tabs.filter((t) => !t.page.closed).map((t) => t.page);
   }
 
   private adopts(p: Page): boolean {
     if (this.preexisting.has(p.targetId)) return false;
     if (p.openerId && this.tabs.some((t) => t.page.targetId === p.openerId)) return true;
+    if (this.openerOnly) return false;
     const ctx = this.tabs[0]?.page.targetInfo.browserContextId;
     return !p.openerId && Date.now() <= this.unlinkedUntil && p.targetInfo.browserContextId === ctx;
   }

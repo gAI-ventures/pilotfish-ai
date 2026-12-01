@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
+import { resolveAttachTarget } from "@pilotfish/browser";
 import { configFromEnv, type McpConfig } from "./config.js";
 import { BrowserSession } from "./session.js";
 import { createMcpServer } from "./server.js";
@@ -27,7 +28,8 @@ Your MCP client's own model drives the browser: no API key, no model calls here.
 
 Environment (all optional): PILOTFISH_HEADLESS=1 (no window), PILOTFISH_ALLOWED_HOSTS,
 PILOTFISH_ALLOW_PRIVATE=1, PILOTFISH_SECRETS (JSON), PILOTFISH_INTERVENTION_TIMEOUT_MS,
-PILOTFISH_ALLOW_SCREENSHOTS=1, PILOTFISH_MCP_TOKEN (HTTP bearer token), PILOTFISH_CHROME.`;
+PILOTFISH_ALLOW_SCREENSHOTS=1, PILOTFISH_MCP_TOKEN (HTTP bearer token), PILOTFISH_CHROME,
+PILOTFISH_CONNECT (work in your own running browser: chrome, edge, brave, auto, or a debugging address).`;
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
@@ -54,6 +56,13 @@ async function main(): Promise<void> {
     process.stderr.write(`pilotfish-mcp: ${(e as Error).message}\n`);
     process.exit(2);
   }
+  // The person's own browser not reachable (remote debugging off): the steps now, where the person starting the server
+  // sees them. Only looked for, never connected to, so the browser asks nothing.
+  if (config.connect)
+    void resolveAttachTarget(config.connect).then(
+      () => undefined,
+      (e: unknown) => process.stderr.write(`pilotfish-mcp: ${e instanceof Error ? e.message : String(e)}\n`),
+    );
   if (values.http) await serveHttp(config, values.host, Number(values.port));
   else await serveStdio(config);
 }
@@ -65,7 +74,7 @@ async function serveStdio(config: McpConfig): Promise<void> {
   const shutdown = () => {
     if (closing) return;
     closing = true;
-    // Never leave a Chromium behind when the client goes away.
+    // Never leave a Chromium behind when the client goes away (the person's own browser is only let go of).
     void pf.close().finally(() => process.exit(0));
   };
   process.stdin.on("end", shutdown);
@@ -135,7 +144,7 @@ async function serveHttp(config: McpConfig, host: string, port: number): Promise
   const shutdown = () => {
     http.close();
     void Promise.all([...transports.values()].map((t) => t.close().catch(() => undefined)))
-      .then(() => session.close())
+      .then(() => session.close({ clientGone: true }))
       .finally(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);

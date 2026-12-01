@@ -6,12 +6,18 @@
 //
 // Plain and local: the browser starts fresh on this machine's own IP and keeps nothing after it
 // closes (no site profiles, no saved logins); no proxy, bot-check handling or CAPTCHA solving.
+//
+// Or the person's own (PILOTFISH_CONNECT): a browser they already run, attached to over its debugging server, so
+// pages open with their sign-ins. Its windows, tabs and settings stay theirs: pilotfish opens a window of its own,
+// attaches only to the tabs it opens (and the tabs those open) or one the person's tab list names, never closes or
+// changes another, and lets go of the browser instead of closing it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { launch, type Browser, type LaunchOptions, type Page } from "@pilotfish/browser";
+import { connect, DebuggingOffError, launch, resolveAttachTarget, sleep, type AttachTarget, type Browser, type LaunchOptions, type Page } from "@pilotfish/browser";
 import {
   Agent,
   DefaultPolicy,
+  isPrivateHost,
   SecretBroker,
   TabManager,
   type ActionContext,
@@ -36,6 +42,79 @@ export type PageUnread = Extract<PageCheck, { unread: true }>;
 export interface SessionOptions {
   /** Extra launch options (tests pin a viewport, a Chromium path...). headless comes from the config. */
   launch?: Partial<LaunchOptions>;
+  /** PILOTFISH_CONNECT: how long the browser's Allow pop-up may wait for the person (default ATTACH_WAIT_MS; tests). */
+  attachWaitMs?: number;
+  /** PILOTFISH_CONNECT: how long a person asked to turn remote debugging on is waited for (default SETUP_WAIT_MS; tests). */
+  setupWaitMs?: number;
+}
+
+/**
+ * How long attaching to the person's browser may wait for the WebSocket: a browser whose debugging server was turned
+ * on from its inspect page asks the person to allow each client, and holds the connection until they answer.
+ */
+export const ATTACH_WAIT_MS = 90_000;
+
+/** After this long with the connection still waiting, the person is told to click Allow in the browser's pop-up. */
+export const ALLOW_NOTICE_MS = 1_500;
+
+/** How long a person who said they turned remote debugging on (elicitation) is waited for before the steps are given back. */
+export const SETUP_WAIT_MS = 180_000;
+
+/**
+ * The person's browser has remote debugging off, so nothing can attach: a step only they can take. Its message is a
+ * NEEDS A PERSON result the client's model relays, with the steps in order; browser_resume waits for it.
+ */
+export class AttachSetupNeeded extends Error {
+  override readonly name = "AttachSetupNeeded";
+  constructor(off: DebuggingOffError) {
+    super(
+      [
+        `NEEDS A PERSON: pilotfish works in the user's own ${off.label === "your browser" ? "browser" : off.label}, and it is not reachable: its remote debugging is off (or it is not running). Tell the user these steps, in order:`,
+        ...off.steps.map((st, i) => `${i + 1}. ${st}`),
+        "Then call browser_resume: it waits until the browser is reachable and carries on (the browser then asks the user to Allow pilotfish once).",
+      ].join("\n"),
+    );
+  }
+}
+
+/** What a tool call lends the session for the person behind its client (each only when that client supports it). */
+export interface CallChannel {
+  /** A question with a free answer (policy confirmations). */
+  asker?: (question: string) => Promise<string | null>;
+  /** A line for the person while the call waits (a progress notification and a log message). */
+  notify?: (message: string) => void;
+  /** Ask the person to do a step outside the browser: true once they say it is done, false when they decline. */
+  confirmDone?: (message: string, title: string) => Promise<boolean>;
+}
+
+/** At most this many of the person's own tabs are listed (browser_tabs). */
+const PERSON_TABS_LISTED = 40;
+
+/** One of the person's own tabs, as browser_tabs lists it: `u<n>` until it is worked in (it then gets a `t` id). */
+export interface PersonTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+/**
+ * Whether pilotfish may list or work in one of the person's tabs at `url`: an http(s) page on a host the configured
+ * list allows, and (unless private networks are allowed) not localhost or a private address. A public site by name is
+ * always public here: only an address literal or a local name is private (1 Dec: an address check that read every
+ * name as private left every site out of the person's tab list).
+ */
+export function mayWorkIn(url: string, config: Pick<McpConfig, "allowedHosts" | "allowPrivateNetwork">): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!config.allowPrivateNetwork && isPrivateHost(host)) return false;
+  const allowed = config.allowedHosts;
+  return !allowed.length || allowed.some((g) => g === host || (g.startsWith("*.") && (host === g.slice(2) || host.endsWith(g.slice(1)))));
 }
 
 /** What a model call through the executor's client fails with: none of the direct tools makes one. */
@@ -87,15 +166,30 @@ export class BrowserSession {
   /** The configured allowlist and private-network rule, for every tool. */
   private readonly policy: ActionPolicy;
   /** A request's confirmation channel must not be overwritten by another connection. */
-  private readonly callContext = new AsyncLocalStorage<{ asker: ((question: string) => Promise<string | null>) | undefined }>();
+  private readonly callContext = new AsyncLocalStorage<CallChannel>();
 
   get asker(): ((question: string) => Promise<string | null>) | undefined {
     return this.callContext.getStore()?.asker;
   }
 
-  /** Serialize the complete MCP request, including all steps in a batch and its hand-off. */
-  run<T>(asker: ((question: string) => Promise<string | null>) | undefined, task: () => Promise<T>): Promise<T> {
-    return this.enqueue(() => this.callContext.run({ asker }, task));
+  /**
+   * Serialize the complete MCP request, including all steps in a batch and its hand-off. `more`: the call's notices and
+   * done-questions (a call inside a request keeps the request's when it gives none).
+   */
+  run<T>(asker: ((question: string) => Promise<string | null>) | undefined, task: () => Promise<T>, more: Omit<CallChannel, "asker"> = {}): Promise<T> {
+    return this.enqueue(() => {
+      const outer = this.callContext.getStore();
+      return this.callContext.run({ asker, notify: more.notify ?? outer?.notify, confirmDone: more.confirmDone ?? outer?.confirmDone }, task);
+    });
+  }
+
+  /** Tell the person behind the current call something while it waits (no-op when the client cannot show it). */
+  private notify(message: string): void {
+    try {
+      this.callContext.getStore()?.notify?.(message);
+    } catch {
+      /* a notice is best effort */
+    }
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -117,9 +211,29 @@ export class BrowserSession {
     return !!this.browser && !this.browser.closed;
   }
 
+  /** Whether this server works in a browser the person runs (PILOTFISH_CONNECT), not one of its own. */
+  get attached(): boolean {
+    return !!this.config.connect;
+  }
+
+  /** How the attached browser is named to a person ("Brave"); "" before the first attach, or for a browser of our own. */
+  browserLabel = "";
+  /**
+   * How many times this server connected to the person's browser: each one asked them to Allow it. browser_close keeps
+   * the connection (one ask per session); only the person closing the browser, or the client going away, ends it.
+   */
+  attaches = 0;
+  /** The person's tabs whose "Leave site?" is answered by staying (see adoptPersonTab). */
+  private readonly guarded = new WeakSet<Page>();
+  /** The person's tabs pilotfish was told to work in: never closed by it. */
+  private readonly adopted = new Set<string>();
+  /** The person's tabs as listed (`u<n>`), by target id: stable for the browser's life. */
+  private readonly personIds = new Map<string, string>();
+
   /** The tab the agents work in, launching the browser on first use. */
   async page(): Promise<Page> {
     await this.ensure();
+    await this.syncViewport();
     return this.tabs!.current;
   }
 
@@ -127,8 +241,20 @@ export class BrowserSession {
     return this.tabs;
   }
 
+  private reopening: Promise<void> | null = null;
+
   private async ensure(): Promise<Browser> {
-    if (this.browser && !this.browser.closed) return this.browser;
+    if (this.browser && !this.browser.closed) {
+      // The person closed pilotfish's window (every tab of ours) and kept their browser, or browser_close started over
+      // in the same connection: a new window to work in, with no new Allow.
+      if (this.attached && (!this.tabs || !this.tabs.pages().length)) {
+        this.reopening ??= this.reopenWindow().finally(() => {
+          this.reopening = null;
+        });
+        await this.reopening;
+      }
+      return this.browser;
+    }
     this.launching ??= this.start().finally(() => {
       this.launching = null;
     });
@@ -136,12 +262,23 @@ export class BrowserSession {
   }
 
   private async start(): Promise<Browser> {
-    const browser = await launch({ ...this.opts.launch, headless: this.config.headless });
+    const browser = this.config.connect ? await this.attachTo(this.config.connect) : await launch({ ...this.opts.launch, headless: this.config.headless });
     // Cookie banners are rejected by site rules before any model sees them, and ads and trackers
-    // are blocked. Armed before the first navigation so every document gets it from its first byte.
+    // are blocked. Armed before the first navigation so every document gets it from its first byte
+    // (in a person's browser, on pilotfish's own tabs only: nothing else is attached).
     this.interrupts = await attachInterrupts(browser, { consent: true, adblock: true }).catch(() => null);
-    const page = browser.allPages()[0] ?? (await browser.newPage());
-    this.tabs = new TabManager(page);
+    // The person's browser: a window of pilotfish's own, so their windows and tabs stay as they left them.
+    let page: Page;
+    try {
+      page = this.config.connect ? await browser.newPage({ newWindow: true }) : (browser.allPages()[0] ?? (await browser.newPage()));
+    } catch (e) {
+      this.interrupts?.detach();
+      this.interrupts = null;
+      if (this.config.connect) await browser.disconnect().catch(() => undefined);
+      else await browser.close().catch(() => undefined);
+      throw e;
+    }
+    this.useTabs(page);
     this.browser = browser;
     browser.on("disconnected", () => {
       // The window was closed or the browser crashed: the next call starts a fresh one.
@@ -149,6 +286,207 @@ export class BrowserSession {
       this.reset();
     });
     return browser;
+  }
+
+  /** The tab table for a first tab; in the person's browser, with their lent tabs let go of as pilotfish moves on. */
+  private useTabs(page: Page): void {
+    this.tabs = new TabManager(page);
+    // A tab of the person's is ours only while pilotfish works in it, or in a tab it opened (a sign-in popup that
+    // closes back into it): once pilotfish works elsewhere, it is theirs again.
+    if (this.config.connect) this.tabs.onChange(() => void this.releaseLent());
+  }
+
+  /**
+   * A fresh window of pilotfish's own in the attached browser, its tab the one the tools work in. After the person closed
+   * pilotfish's window the executor and its guards stay (a password typed earlier is still guarded until browser_close);
+   * after browser_close, a new tab table.
+   */
+  private async reopenWindow(): Promise<void> {
+    const page = await this.browser!.newPage({ newWindow: true });
+    if (!this.tabs) return this.useTabs(page);
+    this.tabs.adopt(page);
+    await this.tabs.switchTo(page);
+  }
+
+  /** Let go of every tab of the person's that is neither the current tab nor one it was opened from (see useTabs). */
+  private async releaseLent(): Promise<void> {
+    const table = this.tabs;
+    if (!table || !this.browser) return;
+    const open = table.pages();
+    const keep = new Set<string>();
+    for (let at: Page | undefined = table.current; at && !keep.has(at.targetId); at = open.find((p) => p.targetId === at!.openerId)) keep.add(at.targetId);
+    for (const page of open) {
+      if (keep.has(page.targetId) || !this.adopted.has(page.targetId)) continue;
+      this.adopted.delete(page.targetId);
+      await this.browser.release(page).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Find the person's browser (PILOTFISH_CONNECT). Remote debugging off: a client that can ask is asked to have the
+   * person turn it on, and the browser is waited for; otherwise (or when it does not come) the steps go back to the
+   * client's model (AttachSetupNeeded) for browser_resume.
+   */
+  private async findBrowser(spec: string): Promise<AttachTarget> {
+    try {
+      return await resolveAttachTarget(spec);
+    } catch (e) {
+      if (!(e instanceof DebuggingOffError)) throw new Error(`Could not attach to your browser: ${(e as Error).message}`);
+      const confirm = this.callContext.getStore()?.confirmDone;
+      if (confirm) {
+        const steps = e.steps.map((st, i) => `${i + 1}. ${st}`).join("\n");
+        const done = await confirm(`pilotfish works in your own ${e.label === "your browser" ? "browser" : e.label}, and its remote debugging is off. Please:\n${steps}`, "I have turned remote debugging on").catch(() => false);
+        if (done) {
+          const found = await this.browserWhenReady(spec, this.opts.setupWaitMs ?? SETUP_WAIT_MS);
+          if (found) return found;
+        }
+      }
+      throw new AttachSetupNeeded(e);
+    }
+  }
+
+  /** The person's browser once its remote debugging is on, looked for every second up to `ms`; null when it is not. */
+  private async browserWhenReady(spec: string, ms: number): Promise<AttachTarget | null> {
+    const until = Date.now() + ms;
+    for (;;) {
+      try {
+        return await resolveAttachTarget(spec);
+      } catch (e) {
+        if (!(e instanceof DebuggingOffError)) throw new Error(`Could not attach to your browser: ${(e as Error).message}`);
+        if (Date.now() >= until) return null;
+        await sleep(1_000);
+      }
+    }
+  }
+
+  /** Attach to the person's running browser (PILOTFISH_CONNECT), or throw what they can do about it. */
+  private async attachTo(spec: string): Promise<Browser> {
+    const target = await this.findBrowser(spec);
+    this.browserLabel = target.label;
+    const who = target.label.charAt(0).toUpperCase() + target.label.slice(1);
+    const wait = this.opts.attachWaitMs ?? ATTACH_WAIT_MS;
+    // The browser holds the connection until its person answers its pop-up: say so while it waits.
+    const notice = setTimeout(() => this.notify(`${who} is asking whether to allow pilotfish to control it: click Allow in its pop-up.`), ALLOW_NOTICE_MS);
+    try {
+      const browser = await connect(target.wsUrl, { ownTabsOnly: true, connectTimeoutMs: wait });
+      this.attaches++;
+      return browser;
+    } catch (e) {
+      const m = (e as Error).message;
+      const again = `${target.inspect ? ` Remote debugging must stay on (${target.inspect}).` : ""} Ask the user to click Allow when ${target.label} asks, then call browser_resume (or this tool again).`;
+      if (/timed out/i.test(m)) throw new Error(`Could not attach to ${target.label}: Allow was not chosen in its pop-up within ${Math.round(wait / 1_000)} s.${again}`);
+      throw new Error(`Could not attach to ${target.label}: it refused the connection (${m}): Allow was not chosen in its pop-up, or remote debugging was turned off.${again}`);
+    } finally {
+      clearTimeout(notice);
+    }
+  }
+
+  /**
+   * browser_resume while no browser is attached (PILOTFISH_CONNECT): wait up to `ms` for the person's browser to be
+   * reachable, then attach. Null once attached; else what is still in the way.
+   */
+  async attachWhenReady(ms: number): Promise<string | null> {
+    return this.enqueue(async () => {
+      if (!this.attached || this.launched) return null;
+      const found = await this.browserWhenReady(this.config.connect!, ms).catch((e: unknown) => (e as Error).message);
+      if (typeof found === "string") return found;
+      if (!found) {
+        try {
+          await resolveAttachTarget(this.config.connect!);
+        } catch (e) {
+          if (e instanceof DebuggingOffError) return `${new AttachSetupNeeded(e).message.replace(/\nThen call browser_resume[^\n]*$/, "")}\nStill not reachable after ${Math.round(ms / 1_000)} s: call browser_resume again once the user has done it.`;
+          return (e as Error).message;
+        }
+      }
+      try {
+        await this.ensure();
+        return null;
+      } catch (e) {
+        return (e as Error).message;
+      }
+    });
+  }
+
+  /**
+   * The person's own tabs in the attached browser that pilotfish is not working in (a browser of its own: none): each
+   * with a `u<n>` id browser_tabs' switch_to takes. Only http(s) pages the configured hosts allow, in the profile
+   * pilotfish's window is in (never Incognito or another profile), each by its address without query or fragment
+   * (which can hold tokens and codes) and its title.
+   */
+  async personTabs(): Promise<PersonTab[]> {
+    return this.enqueue(async () => {
+      if (!this.attached || !this.launched) return [];
+      const { targetInfos } = await this.browser!.root.send("Target.getTargets");
+      const out: PersonTab[] = [];
+      for (const t of targetInfos) {
+        if (!this.mayLend(t)) continue;
+        let id = this.personIds.get(t.targetId);
+        if (!id) this.personIds.set(t.targetId, (id = `u${this.personIds.size + 1}`));
+        // The site only: a path, query or fragment can hold tokens and codes (a reset link, a document id). An untitled
+        // page's title is its whole address: no title then.
+        const title = t.title.replace(/\s+/g, " ").trim();
+        out.push({ id, url: new URL(t.url).origin, title: !title || t.url.includes(title) ? "" : title.slice(0, 80) });
+        if (out.length >= PERSON_TABS_LISTED) break;
+      }
+      return out;
+    });
+  }
+
+  /** Whether a target is a tab of the person's that pilotfish may list and work in (see personTabs). */
+  private mayLend(t: { type: string; targetId: string; url: string; browserContextId?: string }): boolean {
+    if (t.type !== "page" || !this.mayWorkIn(t.url)) return false;
+    const ours = this.tabs?.pages() ?? [];
+    if (ours.some((p) => p.targetId === t.targetId)) return false;
+    const profile = this.tabs?.current.targetInfo.browserContextId;
+    return !profile || t.browserContextId === profile;
+  }
+
+  private mayWorkIn(url: string): boolean {
+    return mayWorkIn(url, this.config);
+  }
+
+  /**
+   * Work in one of the person's own tabs (a `u<n>` id from personTabs): attached, tracked with a `t` id, and never
+   * closed by pilotfish. Returns that id, or null when no such tab is open (or it may not be worked in).
+   */
+  async adoptPersonTab(id: string): Promise<string | null> {
+    return this.enqueue(async () => {
+      await this.ensure();
+      const targetId = [...this.personIds].find(([, v]) => v === id.trim().toLowerCase())?.[0];
+      if (!targetId) return null;
+      const { targetInfos } = await this.browser!.root.send("Target.getTargets");
+      const info = targetInfos.find((t) => t.targetId === targetId);
+      if (!info || !this.mayLend(info)) return null;
+      const page = await this.browser!.adopt(targetId, { lent: true });
+      this.adopted.add(targetId);
+      const tabId = this.tabs!.adopt(page);
+      // Never leave the person's own page for them: a "Leave site? Changes you made may not be saved" is answered by
+      // staying (their unsaved work kept); every other dialog as on pilotfish's own tabs.
+      if (!this.guarded.has(page)) {
+        this.guarded.add(page);
+        const answer = page.dialogHandler;
+        page.dialogHandler = (d) => (d.type === "beforeunload" ? { accept: false } : answer ? answer(d) : { accept: d.type === "alert" });
+      }
+      return tabId;
+    });
+  }
+
+  /** Whether a tab is one of the person's own that pilotfish was told to work in. */
+  isPersonTab(page: Page): boolean {
+    return this.adopted.has(page.targetId);
+  }
+
+  /**
+   * The person's window is whatever size they left it: the browser's viewport (click bounds, the screenshot's line)
+   * follows the current tab's, read before each action. A browser of our own keeps the size it was launched at.
+   */
+  private async syncViewport(): Promise<void> {
+    if (!this.attached || !this.tabs) return;
+    const m = await this.tabs.current.session.send("Page.getLayoutMetrics").catch(() => null);
+    const v = m?.cssLayoutViewport;
+    if (!v || v.clientWidth < 50 || v.clientHeight < 50) return;
+    this.browser!.viewport.width = Math.round(v.clientWidth);
+    this.browser!.viewport.height = Math.round(v.clientHeight);
   }
 
   private reset(): void {
@@ -159,6 +497,8 @@ export class BrowserSession {
     this.interrupts?.detach();
     this.interrupts = null;
     this.browser = null;
+    this.adopted.clear();
+    this.personIds.clear();
   }
 
   /** Whether a password was typed into a password field in this browser (browser_close starts a fresh one). */
@@ -233,6 +573,7 @@ export class BrowserSession {
   async act(name: ToolName, input: Record<string, unknown>, o: ActOptions = {}): Promise<ActOutcome> {
     return this.enqueue(async () => {
       await this.ensure();
+      await this.syncViewport();
       return this.executor().act(name, input, "", o);
     });
   }
@@ -247,11 +588,33 @@ export class BrowserSession {
     return this.enqueue(async () => (this.launched ? this.executor().obstacle(o) : null)).catch((): PageUnread => ({ unread: true, changed: false, message: "Could not verify the page for a sign-in, a code or a bot check: the look at it failed.", host: "", url: "" }));
   }
 
-  /** Close the browser. The next tool call launches a fresh one. */
-  async close(): Promise<boolean> {
+  /**
+   * Close the browser; the next tool call launches a fresh one. The person's own (PILOTFISH_CONNECT), on browser_close:
+   * pilotfish's tabs are closed, any tab of theirs it worked in is let go of, and the connection stays (the browser asks
+   * its person to Allow each new one), so the next call opens a new pilotfish window. `clientGone` (the client went away):
+   * the browser is let go of, pilotfish's tabs left where the person can see what was done. Never closes their browser.
+   */
+  async close(o: { clientGone?: boolean } = {}): Promise<boolean> {
     return this.enqueue(async () => {
       const browser = this.browser ?? (this.launching ? await this.launching.catch(() => null) : null);
       if (!browser) return false;
+      if (this.attached && o.clientGone) {
+        this.reset();
+        await browser.disconnect().catch(() => undefined);
+        return true;
+      }
+      if (this.attached) {
+        const open = this.tabs?.pages() ?? [];
+        const lent = new Set(this.adopted);
+        this.agent?.dispose();
+        this.agent = null;
+        this.tabs?.dispose();
+        this.tabs = null;
+        this.adopted.clear();
+        this.personIds.clear();
+        await Promise.all(open.map((p) => (lent.has(p.targetId) ? browser.release(p) : p.close()).catch(() => undefined)));
+        return true;
+      }
       this.reset();
       await browser.close().catch(() => undefined);
       return true;

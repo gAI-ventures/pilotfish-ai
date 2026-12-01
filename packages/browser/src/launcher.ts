@@ -91,6 +91,20 @@ export interface LaunchOptions {
    * origin trial's token has the API (a launch extension may say so too: LaunchSpawn.webmcp).
    */
   webmcp?: boolean;
+  /**
+   * connect() only: a browser a person uses (their own profile). Only the tabs this client opens (and the tabs those
+   * open) or adopts are attached: the person's other tabs, and tabs they open later, are never attached, paused or
+   * changed, and close() lets go of the browser instead of closing it (see Browser.disconnect).
+   */
+  ownTabsOnly?: boolean;
+}
+
+export interface ConnectOptions extends Omit<LaunchOptions, "executablePath" | "userDataDir"> {
+  /**
+   * How long the WebSocket may take to open. A browser whose debugging server was turned on from its inspect page asks
+   * its person to allow each client, and holds the connection until they answer. Default 10 s.
+   */
+  connectTimeoutMs?: number;
 }
 
 /** Google Chrome stable, installed system-wide (or, on Windows, per user): what CI and the servers run. */
@@ -624,10 +638,16 @@ export function launchFailureMessage(executablePath: string, code: number | null
 }
 
 /** Attach to an already-running browser via its DevTools WebSocket URL. */
-export async function connect(wsUrl: string, opts: Omit<LaunchOptions, "executablePath" | "userDataDir"> = {}): Promise<Browser> {
-  const transport = await WebSocketTransport.connect(wsUrl);
+export async function connect(wsUrl: string, opts: ConnectOptions = {}): Promise<Browser> {
+  const transport = await WebSocketTransport.connect(wsUrl, opts.connectTimeoutMs);
   const connection = new Connection(transport, opts.connection);
   const browser = new Browser(connection, null, opts);
-  await browser._initialize();
+  try {
+    await browser._initialize();
+  } catch (e) {
+    // A browser that refused us half way (its person said no, or it closed) is let go of, never left half attached.
+    await browser.disconnect().catch(() => undefined);
+    throw e;
+  }
   return browser;
 }

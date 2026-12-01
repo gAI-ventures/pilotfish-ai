@@ -9429,8 +9429,21 @@ export class Agent {
 
   private async toolError(e: unknown, name: ToolName): Promise<ToolOutcome> {
     // A dialog the page opened and nobody has answered yet holds the page: said with whatever failed while it was up.
+    // One the tab's policy answers is usually answered a moment after the failure it caused (a navigation a "Leave
+    // site?" refused fails first): said as answered once it is, within a second.
     const d = this.page.pendingDialog;
-    const dialog = d ? ` A ${d.type} dialog is open on the page and waiting for an answer: "${clip(this.secrets.scrub(d.message), 100)}".` : "";
+    const since = Date.now() - 5_000;
+    for (let i = 0; d && i < 20 && this.page.pendingDialog; i++) await sleep(50);
+    const answered = d && !this.page.pendingDialog ? this.page.dialogsSince(since).filter((x) => x.type === d.type && x.message === d.message).at(-1) : undefined;
+    const dialog = !d
+      ? ""
+      : answered
+        ? d.type === "beforeunload"
+          ? answered.handledWith === "accept"
+            ? " The page asked to confirm leaving it, and leaving was confirmed."
+            : " The page asked to confirm leaving it (unsaved changes), and the browser stayed on it: the page was not left."
+          : ` A ${d.type} dialog the page opened was ${answered.handledWith === "accept" ? "accepted" : "dismissed"}: "${clip(this.secrets.scrub(d.message), 100)}".`
+        : ` A ${d.type} dialog is open on the page and waiting for an answer: "${clip(this.secrets.scrub(d.message), 100)}".`;
     if (e instanceof ActionError) {
       // A crashed renderer is loaded again here, awaited, so the next action meets a working page (it was left to the
       // next navigate, with the reload running unawaited).

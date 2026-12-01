@@ -89,6 +89,21 @@ describe("configFromEnv", () => {
   });
 });
 
+describe("PILOTFISH_CONNECT: the person's own running browser (1 Dec)", () => {
+  it("is read only when set, and a browser the person runs is never headless", () => {
+    expect(configFromEnv({}, "linux")).not.toHaveProperty("connect");
+    expect(configFromEnv({ PILOTFISH_CONNECT: "  " }, "linux")).not.toHaveProperty("connect");
+    expect(configFromEnv({ PILOTFISH_CONNECT: " brave " }, "linux")).toMatchObject({ connect: "brave", headless: false });
+    // Their window is on their screen, whatever PILOTFISH_HEADLESS says or whether this process sees a display.
+    expect(configFromEnv({ PILOTFISH_CONNECT: "9222", PILOTFISH_HEADLESS: "1" }, "linux").headless).toBe(false);
+    expect(configFromEnv({ PILOTFISH_CONNECT: "http://127.0.0.1:9222" }, "win32").connect).toBe("http://127.0.0.1:9222");
+  });
+
+  it("refuses a value it cannot use when the server starts, saying what it takes", () => {
+    expect(() => configFromEnv({ PILOTFISH_CONNECT: "firefox" })).toThrow(/^PILOTFISH_CONNECT must be a browser name \(chrome, .*brave, or auto\), a user data directory \(an absolute path\), or a debugging address/);
+  });
+});
+
 describe("browser_search settings (21 Nov)", () => {
   it("PILOTFISH_SEARCH and KEENABLE_API_KEY are read only when set", () => {
     expect(configFromEnv({}, "linux")).not.toHaveProperty("search");

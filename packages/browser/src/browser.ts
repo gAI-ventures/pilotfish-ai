@@ -281,6 +281,22 @@ export class Browser {
       if (e.state !== "inProgress") this.emitter.emit("download", d);
     });
 
+    if (this.options.ownTabsOnly) {
+      // A person's own browser: no auto-attach, so none of their tabs (open now or later) is attached, paused at its
+      // start or given our scripts. Only a tab one of ours opens (a popup, a link to a new tab: Chrome names its
+      // opener, noopener and noreferrer included) is attached as it appears; its first document may run before our
+      // scripts, which the next document has. From a tab the person lent us (adopt with lent), only while an action
+      // of ours runs: they may open tabs from it themselves. A tab with no opener (Ctrl+T, a bookmark, a link from
+      // another app, which Chrome may put in our window) is never ours, nor a Ctrl- or middle-click's.
+      this.root.on("Target.targetCreated", (e) => {
+        const t = e.targetInfo;
+        if (t.type !== "page" || this.pages.has(t.targetId) || !t.openerId || !this.pages.has(t.openerId)) return;
+        if (this.lent.has(t.openerId) && Date.now() > this.actingUntil) return;
+        void this.adopt(t.targetId).catch(() => undefined);
+      });
+      await this.root.send("Target.setDiscoverTargets", { discover: true });
+      return;
+    }
     await this.root.send("Target.setDiscoverTargets", { discover: true });
     // flatten:true gives us one WebSocket, many sessions. waitForDebuggerOnStart
     // lets us enable domains before the page runs any script.
@@ -357,14 +373,69 @@ export class Browser {
     return [...this.pages.values()].filter((p) => !p.closed);
   }
 
-  /** The most recently created non-closed page, or the first. */
-  async newPage(opts: { url?: string; browserContextId?: string; background?: boolean } = {}): Promise<Page> {
+  /** A new tab (`newWindow`: in a window of its own), ready to drive. */
+  async newPage(opts: { url?: string; browserContextId?: string; background?: boolean; newWindow?: boolean } = {}): Promise<Page> {
     const { targetId } = await this.root.send("Target.createTarget", {
       url: opts.url ?? "about:blank",
       browserContextId: opts.browserContextId,
       ...(opts.background ? { background: true } : {}),
+      ...(opts.newWindow ? { newWindow: true } : {}),
     });
-    return this.waitForPage(targetId);
+    if (!this.options.ownTabsOnly) return this.waitForPage(targetId);
+    // Nothing auto-attaches in a person's browser: attach to the tab we made, and never leave it empty behind us.
+    return this.adopt(targetId).catch(async (e: unknown) => {
+      await this.root.send("Target.closeTarget", { targetId }).catch(() => undefined);
+      throw e;
+    });
+  }
+
+  private readonly adopting = new Map<string, Promise<Page>>();
+  /** ownTabsOnly: tabs the person lent us (adopt with lent), whose own new tabs are ours only during an action. */
+  private readonly lent = new Set<string>();
+  /** Until when an action of ours runs (expectTabs). */
+  private actingUntil = 0;
+
+  /**
+   * Attach to an existing tab and drive it like one of ours (in a browser this client connected to). `lent`: a tab of
+   * the person's they asked us to work in. release() or disconnect() takes back everything this client set on it.
+   */
+  async adopt(targetId: string, o: { lent?: boolean } = {}): Promise<Page> {
+    if (o.lent) this.lent.add(targetId);
+    const have = this.pages.get(targetId);
+    if (have && !have.closed) return have.ready ? have : this.waitForPage(targetId);
+    let p = this.adopting.get(targetId);
+    if (!p) {
+      // Listening before the attach: its page event can come before the command's answer.
+      const ready = this.waitForPage(targetId);
+      p = this.root.send("Target.attachToTarget", { targetId, flatten: true }).then(() => ready);
+      ready.catch(() => undefined);
+      const settled = p.finally(() => this.adopting.delete(targetId));
+      settled.catch(() => undefined);
+      this.adopting.set(targetId, p);
+    }
+    return p;
+  }
+
+  /**
+   * Let go of one tab (a person's tab we worked in): its session is detached, so what we set on it goes with it
+   * (scripts, blocking, emulation, dialog answers), and it is no longer one of ours ("pageClosed" for our listeners,
+   * though the tab stays open). The tab is the person's again.
+   */
+  async release(page: Page): Promise<void> {
+    if (this.pages.get(page.targetId) !== page) return;
+    this.pages.delete(page.targetId);
+    this.lent.delete(page.targetId);
+    await this.root.send("Target.detachFromTarget", { sessionId: page.session.sessionId }).catch(() => undefined);
+    page._markClosed("released");
+    this.emitter.emit("pageClosed", page);
+  }
+
+  /**
+   * An action of ours runs for up to `ms` (set, not extended: an action's window, opened long and cut to a moment
+   * after it ends, is the caller's). ownTabsOnly: a tab a lent tab opens meanwhile is ours. No effect otherwise.
+   */
+  expectTabs(ms: number): void {
+    this.actingUntil = Date.now() + ms;
   }
 
   async waitForPage(targetId: string, timeoutMs = 15_000): Promise<Page> {
@@ -439,7 +510,23 @@ export class Browser {
     return this.root.send("Browser.getVersion");
   }
 
+  /**
+   * Let go of a browser this client connected to: the connection closes and, with it, every session of ours, so
+   * what we set on our tabs (scripts, blocking, emulation) goes too. The browser, its windows and every tab stay
+   * open; close the tabs you opened first if they should not stay.
+   */
+  async disconnect(): Promise<void> {
+    if (this.cleanedUp) return;
+    this.cleanedUp = true;
+    this.connection.close("disconnected by client");
+    for (const f of this.contextForwarders.values()) await f.close().catch(() => undefined);
+    this.contextForwarders.clear();
+    for (const fn of this.cleanups.splice(0)) await Promise.resolve(fn()).catch(() => undefined);
+  }
+
   async close(): Promise<void> {
+    // A person's own browser (connect with ownTabsOnly) is never closed by us: we only let go of it.
+    if (this.options.ownTabsOnly) return this.disconnect();
     // Clean up exactly once, but DO clean up even after a crash: when Chrome dies the connection's
     // onClose sets closedReason, and returning here on that would leak the proxy forwarders, the temp
     // profile dir and (if it is still alive) the process, once per crash.

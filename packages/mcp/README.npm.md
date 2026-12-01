@@ -162,6 +162,39 @@ version you have.
 The browser opens in its own window, where you sign in or solve a CAPTCHA when a page needs a person.
 `PILOTFISH_HEADLESS=1` hides it; on a Linux machine without a display it is hidden already.
 
+### Your own browser
+
+pilotfish can work in the Chrome, Edge or Brave you already use, so sites open signed in as you are:
+
+1. In that browser (version 144 or later), open `chrome://inspect/#remote-debugging` (`edge://…` in Edge,
+   `brave://…` in Brave) and turn remote debugging on. It stays on until you turn it off.
+2. Set `PILOTFISH_CONNECT` to the browser, for example
+   `claude mcp add pilotfish -e PILOTFISH_CONNECT=brave -- npx -y @gaiventures/pilotfish-mcp`.
+3. Once per session (when your agent starts pilotfish), your browser asks whether to allow it: choose Allow. While it
+   waits, your agent is told to ask you; turning remote debugging on does not answer this prompt, and pilotfish never
+   answers it for you.
+
+If remote debugging is off, the first call returns these steps for your agent to tell you, and `browser_resume`
+carries on once it is on; a client that can ask you directly (elicitation) asks and waits in the same call. The server
+also prints the steps when it starts.
+
+`PILOTFISH_CONNECT` takes `chrome`, `edge`, `brave`, `chromium`, `chrome-beta`, `chrome-dev`, `chrome-canary`, `auto`
+(the first of them found with remote debugging on), the browser's user data directory as an absolute path (or a
+profile folder inside it, the "Profile Path" `chrome://version` shows), or a debugging address (`9222`,
+`127.0.0.1:9222`, `http://…`, `ws://…`) for a browser you started with `--remote-debugging-port` and a user data
+directory of its own. `PILOTFISH_HEADLESS` does not apply: the browser is yours, as you run it.
+
+pilotfish then opens a window of its own in your browser and works there with your sign-ins and cookies. It attaches
+only to the tabs it opens and the tabs its own pages open; a tab you open yourself (even into pilotfish's window) is
+never taken. `browser_tabs` also lists your own tabs in that profile (`u1`, `u2`…: the site and the title, never the
+path or query, which can hold tokens; never Incognito or another profile's), and `switch_to` one works in that tab
+when you ask: pilotfish never leaves a page of yours that asks "Leave site?" (unsaved changes), and lets go of your tab
+as soon as it works elsewhere. `browser_close` closes pilotfish's tabs and keeps the connection, so it does not ask
+you to Allow again; it never closes your browser or your tabs. When your agent disconnects, pilotfish lets go of your
+browser and its tabs stay open so you can see what was done. An agent
+connected to this server acts with your sign-ins, so use it with agents you trust; steps that pay, send or delete
+still need your yes.
+
 ### Over HTTP
 
 One browser shared by every client that connects, on 127.0.0.1:
@@ -192,11 +225,11 @@ other address.
 | `browser_get_text` `{url?, max_chars?, offset?, mode?, selector?}` | With `url`, opens that page first and reads it in the same call (the page already open at exactly that address is read where it is, not loaded again; a page that fails to load is reported in a few lines starting `NOT READ:`, what happened and what to do, without the failure page's details). The readable text of the page (PDFs too), main content first, lists as `- ` lines and table rows as `| a | b |`, with secrets masked; or of one element (`main`, `#results`). Up to `max_chars` (default 8,000): a longer page says which characters it gave and where the rest starts, read on with `offset`, and its last part says `the end` (only whitespace left counts as none). `mode: "links"` lists only the page's links, one a line. Reading the same page again unchanged returns one line saying so, not the text again. A `selector` that matches nothing returns the page's whole text, saying so. |
 | `browser_screenshot` `{}` | A JPEG of the viewport. Off when secrets are configured, since the image could show them, and withheld (`UNSAFE_OUTPUT`) once a password was typed into a password field in this browser, whose pixels cannot be checked for it. |
 | `browser_wait` `{seconds, until?, gone?, in?, snapshot?}` | Wait up to 0.5 to 10 seconds, then return what changed. With `until` or `gone` it returns the moment that text appears on the page or goes (a result's label, the site's "Calculating…"). Actions already wait for the requests they start, for answers a page gets over its own WebSocket, and for a loading line or countdown the site shows. |
-| `browser_resume` `{timeout_s?}` | After a result said `NEEDS A PERSON`: wait (default 300 s) until you have dealt with the page, then return it. |
+| `browser_resume` `{timeout_s?}` | After a result said `NEEDS A PERSON`: wait (default 300 s) until you have dealt with the page, then return it. With `PILOTFISH_CONNECT`, it also waits for your browser to be reachable (remote debugging on, Allow chosen) and attaches. |
 | `browser_page_tool` `{tool, arguments?}` | Call a tool the page itself offers through [WebMCP](https://webmachinelearning.github.io/webmcp/), as listed on the `PAGE TOOLS` line of its snapshot: the site's own way to do a step (a search, a booking step), often one call where clicks take several. Returns the tool's answer and what changed. In the tool list only once a page offers tools (your client is told the list changed). A form tool that only fills its form leaves the submit to `browser_click`. |
 | `browser_search` `{query, max_results?, site?}` | Search the web without the browser: a numbered list of title, address and snippet (up to 10, default 10; `site` keeps one site's results). It asks [Keenable](https://docs.keenable.ai)'s search API, without a key by default (a shared limit per IP address, 1,000 searches an hour); `KEENABLE_API_KEY` uses your own. Not listed when `PILOTFISH_SEARCH=0`, or by default when `PILOTFISH_ALLOWED_HOSTS` is set (then only those sites' results when turned on). A query holding a configured secret's value is refused. |
-| `browser_tabs` `{switch_to?}` | List open tabs, or switch with `switch_to: "t2"`. |
-| `browser_close` `{}` | Close the browser; the next call opens a fresh one. Not needed at the end: it closes when the client disconnects. |
+| `browser_tabs` `{switch_to?}` | List open tabs, or switch with `switch_to: "t2"`. In your own browser (`PILOTFISH_CONNECT`) it lists your other tabs too (`u1`, `u2`…), and `switch_to` one works in it. |
+| `browser_close` `{}` | Close the browser; the next call opens a fresh one. Not needed at the end: it closes when the client disconnects. In your own browser (`PILOTFISH_CONNECT`) it closes only pilotfish's tabs and keeps the connection (no new Allow); when the client disconnects, pilotfish lets go and its tabs stay open. |
 
 On the acting tools (`browser_click`, `browser_type`, `browser_select`, `browser_press`, `browser_scroll`, `browser_actions`) and `browser_wait`, `snapshot: false` leaves out only the printed page: the action, its checks, the evidence (what changed, was added or removed), loading notes and anything that needs a person are as with the default. Use it when the next step reads with `browser_query` or `browser_get_text`, or before more steps and one look. The next printed page is a change list against the last page the client was shown.
 
@@ -241,6 +274,7 @@ All optional.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PILOTFISH_HEADLESS` | `0` where a window can open, else `1` | `1` hides the browser window. You then cannot sign in or solve CAPTCHAs by hand. |
+| `PILOTFISH_CONNECT` | | Work in a browser you already run, signed in as you are, instead of a fresh one: `chrome`, `edge`, `brave`, `chromium`, `chrome-beta`, `chrome-dev`, `chrome-canary`, `auto`, its user data directory (an absolute path), or a debugging address (`9222`, `host:port`, `http://…`, `ws://…`). Turn remote debugging on in that browser first (see Your own browser above). `PILOTFISH_HEADLESS` then does not apply. |
 | `PILOTFISH_ALLOWED_HOSTS` | any public site | Comma-separated hostnames the browser may visit, with `*` wildcards (`example.com,*.example.com`). |
 | `PILOTFISH_ALLOW_PRIVATE` | `0` | `1` allows localhost and private networks, for testing your own apps. |
 | `PILOTFISH_SECRETS` | | JSON, either `{"name": "value"}` or `{"name": {"value"?, "totp"?, "allowedHosts"?}}`. Typed as `{{name}}`; a base32 `totp` seed types the current two-factor code. Values never reach the model, a result or an error. |
@@ -272,6 +306,9 @@ model providers.
 
 - **"No Chromium executable found":** install Google Chrome, or set `PILOTFISH_CHROME` to the path of Chrome, Edge
   or Chromium.
+- **"Could not attach to …" or "Allow was not chosen":** with `PILOTFISH_CONNECT`, the browser must be running with
+  remote debugging on (its `…://inspect/#remote-debugging` page), and you must click Allow in the pop-up it shows when
+  pilotfish connects (once per session); then your agent calls `browser_resume`.
 - **The server does not start on Windows:** start `npx` through `cmd /c` (see Claude Code above), and check
   `node --version` is 22 or newer.
 - **A call times out while you sign in:** raise your client's tool timeout above 300 seconds (Codex:
