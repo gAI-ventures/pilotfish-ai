@@ -216,6 +216,16 @@ export function signInFirstAsked(task: string): boolean {
 }
 
 /**
+ * The person's words use something their account on the site keeps: their saved address, card, location or details ("use
+ * my saved address if one is set", "use one of my saved cards", "my saved delivery address Home"). Only a signed-in page
+ * lists those, so signing in comes first (1 Dec, a real session: answered "use my saved address", the run set a typed
+ * location signed out, asked for the address again, and found the saved list only after a later sign-in).
+ */
+export function usesAccountKept(text: string): boolean {
+  return /\b(?:my|our|the)\s+(?:saved|stored|default)\s+(?:[a-z]+\s+){0,2}?(?:address(?:es)?|cards?|payment(?:\s+methods?)?|details|location|upi(?:\s+ids?)?)\b|\bsaved\s+(?:address(?:es)?|cards?|locations?)\b|\b(?:one of )?my saved\b/i.test(text);
+}
+
+/**
  * The executor's line for a task that needs the person's account (29 Nov): sign-in is a soft prerequisite. What works
  * signed out (setting the location, opening a menu or a product, searching) comes first; the sign-in happens at the
  * step that needs it (the cart, checkout, the account's own pages), unless the task asks to sign in first. Five real

@@ -35,7 +35,7 @@ Want a browser on your own computer for free, driven by your agent's own model, 
 - **One call per task.** pilotfish plans and runs the task on its own models and checks the answer. Your agent spends
   a tool call or two, not a context full of web pages.
 - **Signed in as you.** Save a login once in the app and every task can use it, several accounts a site if you have
-  them. Sessions are kept between runs, and two-factor codes, emailed codes and phone sign-in by code are handled.
+  them. A sign-in carries on through a session's follow-ups; saved (pilotfish offers to save one that worked), later tasks sign in by themselves. Two-factor codes, emailed codes and phone sign-in by code are handled.
 - **Or as each of your own users.** Building a product? Run tasks for your end users in a shared project, each as an
   identity with their own logins, sessions, residential IP and device, and see what each one's tasks cost.
 - **Gets through where plain browsers stop.** Residential IPs in your country, stealth browsing and CAPTCHA solving

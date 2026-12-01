@@ -545,7 +545,11 @@ const NEGATED = /(?:\bnot|n['’]t|\bnever|\bwithout|\bno need to)\s+(?:(?:need|
 /** A request to book, order or buy something: what it is for follows the verb. */
 const OBJECT_VERB = /\b(?:book(?:ing)?|order|buy|purchase|reserve|get me|pay for)\b/gi;
 /** Where the words of what is asked for end: a sentence, a dash, how it is paid for, the next step. */
-const OBJECT_END = /[,.;:!?\n(]|\s[-–—]\s|\b(?:with|using|via|on|from|paying|then|under|below|within|around|upto|up to|less than|and (?:then|pay|apply|use|check ?out|proceed|confirm|book|order))\b/i;
+const OBJECT_END = /[,.;:!?\n(]|\s[-–—]\s|\b(?:with|using|via|on|from|paying|then|under|below|within|around|upto|up to|less than|and (?:then|pay|apply|use|check ?out|proceed|confirm|book|order)|right now|right away|now|today|tonight|tomorrow|asap|immediately)\b/i;
+/** A verb that only asks whether the step can be taken ("available to order right now", "is it possible to book"). */
+const CAN_BE = /\b(?:available|able|possible|ready|open|free|allowed)\s+(?:for\s+(?:you\s+|me\s+)?)?to\s+$|\bif\s+(?:i|we|you)\s+can\s+$/i;
+/** Words that name how to pay, not what is bought ("use one of my saved cards", "pay by UPI instead"). */
+const PAY_WAY_ONLY = /\b(?:cards?|upi|wallets?|net ?banking|cash on delivery|cod|credit|debit|pay(?:ment)? (?:method|option|mode)|gpay|google pay|apple pay|paypal)\b/i;
 /**
  * Words with no name of their own in what a final step acts on: articles, pronouns and prepositions, times and dates,
  * the kinds of thing booked or ordered (a desk, a seat, a slot), and words of the request itself. What is left names
@@ -577,6 +581,9 @@ export function namedObject(text: string): string[] {
   for (const v of text.matchAll(OBJECT_VERB)) {
     // A step the words rule out names nothing: "DO NOT book or pay anything" read as a booking of "anything" (23 Nov).
     if (NEGATED.test(text.slice(Math.max(0, v.index! - 40), v.index!))) continue;
+    // Only whether it can be done, no request to do it: "is it available to order right now?" orders nothing (1 Dec, live:
+    // "right" became the name a pay step had to show).
+    if (CAN_BE.test(text.slice(Math.max(0, v.index! - 40), v.index!))) continue;
     const after = text.slice(v.index! + v[0].length);
     const end = OBJECT_END.exec(after);
     const words = objectWords(end ? after.slice(0, end.index) : after);
@@ -693,6 +700,9 @@ export function namedFor(newest: string, carried = ""): string[] {
   if (own.length || asksForWrite(newest)) return own;
   if (!carried.trim()) return [];
   if (SCOPE_ONLY.test(newest)) return namedObject(carried);
+  // A message about how to pay names no new thing to buy: "Use one of my saved cards." continues the order (1 Dec, live:
+  // "use saved cards" became the name its pay step had to show).
+  if (PAY_WAY_ONLY.test(newest) && objectWords(newest.replace(PAY_WAY_ONLY, " ")).filter((w) => !STOP_WORDS.test(w)).length <= 2) return namedObject(carried);
   // "Continue the task from where you left off", "try again", "go ahead": the request goes on, named as it was (19 Nov:
   // each word of "Continue the task from where you left off" had become a name the pay step's page had to show).
   if (CONTINUES.test(newest) && objectWords(newest).length <= NAME_WORDS + 2) return namedObject(carried);

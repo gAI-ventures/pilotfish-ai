@@ -515,6 +515,11 @@ export interface AgentOptions {
    * asked). A page whose delivery line names it ("Delivery to …", "Delivering to …") has the place set (`placeShown`).
    */
   placeName?: () => string | undefined;
+  /**
+   * How a site was seen to sign in on earlier runs (the server's site notes: a phone number and a texted code, an email
+   * and a code, a password), for a sign-in page whose ways cannot be read now.
+   */
+  knownSignIn?: (site: string) => Promise<"phone_code" | "email_code" | "password" | undefined>;
   /** Where the place's state is kept: one object for a run's executors, so a place set by one leg holds for the next. */
   placeState?: { set: boolean; held: number };
   /** What a run's executors share about the person and its sign-ins (`RunShared`): one object, so a later leg knows. */
@@ -1178,6 +1183,33 @@ export function placeShown(snap: Snapshot | null | undefined, place: string | un
 }
 
 /** What a run's executors share (`AgentOptions.runShared`): sites signed in, the person's last answer, the one choice asked. */
+/** Words that carry no topic in a question: question words, pronouns, small words. */
+const QUESTION_STOP = new Set("what which who whom whose when where why how should would could can may might shall will do does did is are was were be been have has had you your yours me my mine we our us it its this that these those there here the and for with from into onto about please kindly want like need use using used get give tell let any some one ones".split(" "));
+/** A question's topic words: its asking sentences (those ending in "?", else all of it), lower case, small words left out. */
+export function questionWords(text: string): Set<string> {
+  const asks = text.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter((x) => /\?["')\]]*$/.test(x));
+  const words = (asks.length ? asks.join(" ") : text).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return new Set(words.filter((w) => w.length >= 3 && !QUESTION_STOP.has(w)).map((w) => (w.length > 4 && w.endsWith("s") ? w.slice(0, -1) : w)));
+}
+
+/**
+ * An earlier question this one asks again: most of its topic words (four in five, at least three) are that question's.
+ * "What delivery address or area should the site use?" repeats "What delivery address or area should the site use to
+ * check the price?"; "Which saved address should I use for the site's delivery location?" asks something new (saved,
+ * location). Null when none.
+ */
+export function answeredBefore(question: string, answered: ReadonlyArray<{ question: string; answer: string }>): { question: string; answer: string } | null {
+  const now = questionWords(question);
+  if (now.size < 3) return null;
+  for (const a of [...answered].reverse()) {
+    if (!a.answer.trim() || /^\(?(?:leave this blank|skip(?:ped)?|no answer)\)?$/i.test(a.answer.trim())) continue;
+    const before = questionWords(a.question);
+    const shared = [...now].filter((w) => before.has(w)).length;
+    if (shared >= 3 && shared / now.size >= 0.8) return a;
+  }
+  return null;
+}
+
 export interface RunShared {
   signedIn: Set<string>;
   /** Each site's sign-in in this run (the way chosen, the identifier typed, a code on its way): `SignInFlows`. */
@@ -1198,6 +1230,8 @@ export interface RunShared {
   checked?: CheckedOnSite;
   /** The person held back a final step in this run (`HeldBack`): nothing sends the run on past it. */
   heldBack?: HeldBack;
+  /** What the person was asked and answered in this run (the planner's questions before the start too): `answeredBefore`. */
+  answered?: Array<{ question: string; answer: string }>;
 }
 /**
  * A final step the person held back during the run: they chose not to pay now on the payment card, declined the step's
@@ -1893,6 +1927,8 @@ export class Agent {
   }
   /** Where the last pay step's check ran (its site, page and total): the person's yes to it is recorded there. */
   private payWhere: CheckWhere | null = null;
+  /** Earlier questions whose answer was handed back for a repeat of them (`answeredBefore`): once each. */
+  private readonly repeatsSent = new Set<string>();
   /** Sites whose page that pays now (`paysHere`) a click in this run was made on: their wallet-link pages are the payment's. */
   private readonly payPagesSeen = new Set<string>();
   /** A give-up sent back (once each): the unchecked options, the person's choice, or keep going; "" to take it. */
@@ -2585,6 +2621,7 @@ export class Agent {
         // A question sent back unasked (a progress note, sorted by a helper call that can take seconds) waited on nobody.
         const personAnswered = name === "ask_user" && !outcome.isError && !outcome.halt && durationMs >= PERSON_ANSWER_MS && !/\bnot asked\b/i.test(outcome.summary);
         if (personAnswered) this.shared.answeredAt = Date.now();
+        if (personAnswered && outcome.answered) this.shared.answered = [...(this.shared.answered ?? []), outcome.answered].slice(-12);
         // An answer whose words hold back a final step ("stop here at the cart: do not go to payment") is the person's stop.
         if (personAnswered && outcome.answered) for (const k of heldKinds(outcome.answered.answer)) this.holdBack(k, "said to stop before it");
         if (personAnswered && this.personStepsBack < PERSON_STEPS_BACK) {
@@ -5527,6 +5564,24 @@ export class Agent {
               content: `Not asked yet: ${soft} Go on without it (what the page does show, the site's other pages), or call done(success=false) saying ${this.softBlock!.host} refused to load it. Only if the question is about something the task needs from the person whatever this page shows, ask it again.`,
             };
           }
+          // A question the person already answered in this run gets their answer back, once a question: they are not asked
+          // the same thing twice. 1 Dec, a real run: "What delivery address or area should the site use?" was asked before
+          // the start, answered "use my saved address", and asked again by the executor a minute later. A question their
+          // answer leaves open ("which of your saved addresses?") is a new one and reaches them.
+          if (this.opts.askMode !== "manual" && (!input["kind"] || input["kind"] === "question")) {
+            const labels = Array.isArray(input["questions"]) ? (input["questions"] as Array<{ question?: unknown }>).map((q) => String(q.question ?? "")) : [];
+            const earlier = answeredBefore([String(input["question"] ?? ""), ...labels].join("\n"), this.shared.answered ?? []);
+            if (earlier && !this.repeatsSent.has(earlier.question)) {
+              this.repeatsSent.add(earlier.question);
+              this.note("ask_user: not asked");
+              return {
+                isError: false,
+                halt: true,
+                summary: "ask_user: not asked (already answered)",
+                content: `Not asked: the person already answered this in this run. Asked "${clip(this.secrets.scrub(earlier.question), 220)}", they said "${clip(this.secrets.scrub(earlier.answer), 220)}". Act on that answer. When it points to something kept on the site (a saved address, card or detail), sign in if needed and use the site's own saved one that matches; ask again only for a choice their answer leaves open, with the site's options as the question's options.`,
+              };
+            }
+          }
           // Several things asked together: one form, a field each (11 Nov, SAM.gov: nine values asked as one paragraph,
           // after twelve questions one at a time).
           const many = Array.isArray(input["questions"]) ? (input["questions"] as Array<{ question?: unknown; options?: unknown }>).map((q) => ({ label: String(q.question ?? "").trim().slice(0, 300), ...(Array.isArray(q.options) && q.options.length ? { options: q.options.map((o) => String(o).slice(0, 120)).slice(0, 12) } : {}) })).filter((q) => q.label).slice(0, 20) : [];
@@ -8343,7 +8398,15 @@ export class Agent {
     // What the sign-in offers, read from this one document (nothing when it could not be read: the person is then
     // asked how they sign in, never shown a guessed form). The page's words are scrubbed like anything else of it.
     const seen = kind === "login" ? readSignIn(nodes) : null;
-    const signIn: SignInSeen | null = seen ? { ways: seen.ways, providers: seen.providers, ...(seen.pageWords ? { pageWords: this.secrets.scrub(seen.pageWords) } : {}) } : null;
+    let signIn: SignInSeen | null = seen ? { ways: seen.ways, providers: seen.providers, ...(seen.pageWords ? { pageWords: this.secrets.scrub(seen.pageWords) } : {}) } : null;
+    // Nothing of the sign-in read on this page (its form not drawn yet, a page in between), but runs before saw how the
+    // site signs in: that way's form, not a box asking the person how they sign in. 1 Dec, a real run: the site's notes
+    // said "a phone number, then a code by text", the page was read as nothing, the person was asked "How do you sign
+    // in?" twice and answered in words before the phone form showed, the third time.
+    if (signIn && signInUnclear(signIn) && this.opts.knownSignIn) {
+      const known = await this.opts.knownSignIn(siteOf(host)).catch(() => undefined);
+      if (known) signIn = { ...signIn, ways: [known] };
+    }
     const out = await this.handOff(
       {
         id: `iv${++this.interventionSeq}`,
