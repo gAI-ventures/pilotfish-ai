@@ -53,6 +53,10 @@ const CHOICES: string[] = [
   "Decide which seat you want: 12A (window) or 12C (aisle).",
   "Please confirm whether you want the refundable fare.",
   "Pick between the two plans and I will add it.",
+  // 1 Dec, live: the alternatives offered after the choice ("If you would like X instead, tell me") were never sent back.
+  "If you would like the 200 ml or 1 L pack added instead, tell me and I will add it.",
+  "If you'd like one of these instead, let me know.",
+  "If you want either of the other sizes, let me know and I'll add it.",
 ];
 const NOT_CHOICES: string[] = [
   "Let me know if you need anything else.",
@@ -65,6 +69,9 @@ const NOT_CHOICES: string[] = [
   "The site asks me to sign in before it shows prices.",
   "I would like to note that the fees changed.",
   "Your order is not placed; I stopped at the cart as asked.",
+  "If you would like more details, let me know.",
+  "If you'd like me to try again later, let me know.",
+  "If you want, I can look again tomorrow.",
 ];
 
 describe("LEAVES_CHOICE", () => {

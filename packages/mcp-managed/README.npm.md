@@ -417,7 +417,8 @@ Every job reply starts with one status word on its own line:
 | `ERROR <code>` | The call was refused: `ERROR <code>: <message>`, the figures that matter, and a `Docs:` link when a person has to act (add credits, ask an admin, switch project). |
 
 Labelled lines follow (`Result:`, `Done:`, `Not done:`, `Why it stopped:`, `Job: <id> · N steps`). A choice the task left
-open that the run made itself (which size, brand or variant) is listed under `Picked for you (change any with follow_up):`,
+open that the run made itself (which size, brand or variant) is listed once under `Picked for you (change any with
+follow_up):`,
 and where the answer's numbers were read under `Sources:` (each page and the numbers found on it). A finished job then
 has a `Cost:` line (only the kinds it spent on: model, residential IP, browser, CAPTCHA), a `Project:` line, and an
 `Identity:` line when it ran as one. The last line is `Next:` only when your agent has something to do, for example
