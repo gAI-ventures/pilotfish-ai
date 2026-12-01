@@ -105,6 +105,8 @@ export interface ConnectOptions extends Omit<LaunchOptions, "executablePath" | "
    * its person to allow each client, and holds the connection until they answer. Default 10 s.
    */
   connectTimeoutMs?: number;
+  /** Call off a connection still opening (its person never answered, or the caller went away): it rejects at once. */
+  signal?: AbortSignal;
 }
 
 /** Google Chrome stable, installed system-wide (or, on Windows, per user): what CI and the servers run. */
@@ -639,7 +641,7 @@ export function launchFailureMessage(executablePath: string, code: number | null
 
 /** Attach to an already-running browser via its DevTools WebSocket URL. */
 export async function connect(wsUrl: string, opts: ConnectOptions = {}): Promise<Browser> {
-  const transport = await WebSocketTransport.connect(wsUrl, opts.connectTimeoutMs);
+  const transport = await WebSocketTransport.connect(wsUrl, opts.connectTimeoutMs, opts.signal);
   const connection = new Connection(transport, opts.connection);
   const browser = new Browser(connection, null, opts);
   try {

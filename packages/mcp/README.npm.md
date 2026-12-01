@@ -170,9 +170,10 @@ pilotfish can work in the Chrome, Edge or Brave you already use, so sites open s
    `brave://…` in Brave) and turn remote debugging on. It stays on until you turn it off.
 2. Set `PILOTFISH_CONNECT` to the browser, for example
    `claude mcp add pilotfish -e PILOTFISH_CONNECT=brave -- npx -y @gaiventures/pilotfish-mcp`.
-3. Once per session (when your agent starts pilotfish), your browser asks whether to allow it: choose Allow. While it
-   waits, your agent is told to ask you; turning remote debugging on does not answer this prompt, and pilotfish never
-   answers it for you.
+3. Once per session (when your agent starts pilotfish), your browser asks whether to allow it: choose Allow. The
+   pop-up stays up until you answer it (for about 10 minutes): your agent tells you it is there, and carries on with
+   `browser_resume` once you have clicked Allow, with no new pop-up. Turning remote debugging on does not answer this
+   prompt, and pilotfish never answers it for you.
 
 If remote debugging is off, the first call returns these steps for your agent to tell you, and `browser_resume`
 carries on once it is on; a client that can ask you directly (elicitation) asks and waits in the same call. The server
@@ -307,8 +308,9 @@ model providers.
 - **"No Chromium executable found":** install Google Chrome, or set `PILOTFISH_CHROME` to the path of Chrome, Edge
   or Chromium.
 - **"Could not attach to …" or "Allow was not chosen":** with `PILOTFISH_CONNECT`, the browser must be running with
-  remote debugging on (its `…://inspect/#remote-debugging` page), and you must click Allow in the pop-up it shows when
-  pilotfish connects (once per session); then your agent calls `browser_resume`.
+  remote debugging on (its `…://inspect/#remote-debugging` page), and you must click Allow (not Cancel, its default)
+  in the pop-up it shows when pilotfish connects (once per session); then your agent calls `browser_resume`. The
+  pop-up stays up for about 10 minutes; after that, or after Cancel, the next call shows a new one.
 - **The server does not start on Windows:** start `npx` through `cmd /c` (see Claude Code above), and check
   `node --version` is 22 or newer.
 - **A call times out while you sign in:** raise your client's tool timeout above 300 seconds (Codex:

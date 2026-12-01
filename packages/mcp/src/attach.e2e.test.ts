@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
+import { connect as netConnect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ElicitRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -358,31 +358,161 @@ describe.skipIf(!E2E)("open MCP attached to the person's own browser", () => {
     }
   }, 90_000);
 
-  it("tells the person to click Allow while the browser waits on its pop-up, and says how to retry when nobody does", async () => {
-    // A browser that holds the connection unanswered, as one waiting on its Allow pop-up does.
-    const held: Socket[] = [];
-    const silent = createNetServer((sock) => {
+  /**
+   * A stand-in for the browser's "Allow remote debugging?" pop-up in front of the person's browser: each connection is
+   * held, as the browser holds it while its pop-up waits, until allow() carries it on to the browser or deny() drops it
+   * (Cancel). `asks` counts connections that asked (sent their upgrade): each is one pop-up.
+   */
+  const allowGate = async () => {
+    const at = devToolsActivePort(profile)!;
+    type Held = { sock: Socket; buf: Buffer[]; piped: boolean };
+    const held: Held[] = [];
+    let allowed = false;
+    let asks = 0;
+    let gone = 0;
+    const pipe = (h: Held) => {
+      h.piped = true;
+      const up = netConnect(at.port, "127.0.0.1");
+      up.on("error", () => undefined);
+      for (const b of h.buf) up.write(b);
+      h.sock.on("data", (d) => up.write(d));
+      up.on("data", (d) => h.sock.write(d));
+      h.sock.on("close", () => up.destroy());
+      up.on("close", () => h.sock.destroy());
+    };
+    const server = createNetServer((sock) => {
       sock.on("error", () => undefined);
-      held.push(sock);
+      const h: Held = { sock, buf: [], piped: false };
+      let asked = false;
+      sock.once("data", () => {
+        asked = true;
+        asks++;
+      });
+      sock.on("data", (d) => {
+        if (!h.piped) h.buf.push(Buffer.from(d));
+      });
+      // A connection that only checked the port (never asked) is no pop-up.
+      sock.on("close", () => {
+        if (asked) gone++;
+      });
+      if (allowed) pipe(h);
+      else held.push(h);
     });
-    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", () => r()));
-    const dir = mkdtempSync(join(tmpdir(), "pf-person-pending-"));
-    writeFileSync(join(dir, "DevToolsActivePort"), `${(silent.address() as AddressInfo).port}\n/devtools/browser/00000000-0000-4000-8000-000000000000\n`);
-    const pending = createMcpServer({ config: { ...config(), connect: dir }, attachWaitMs: 3_000 });
-    const c = await connectClient(pending);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+    const dir = mkdtempSync(join(tmpdir(), "pf-person-gate-"));
+    writeFileSync(join(dir, "DevToolsActivePort"), `${(server.address() as AddressInfo).port}\n${at.path}\n`);
+    return {
+      dir,
+      get asks() {
+        return asks;
+      },
+      /** Connections that asked and are closed again (a pop-up gone with its request, or a connection ended). */
+      get gone() {
+        return gone;
+      },
+      allow() {
+        allowed = true;
+        for (const h of held.splice(0)) pipe(h);
+      },
+      deny() {
+        for (const h of held.splice(0)) h.sock.destroy();
+      },
+      close() {
+        for (const h of held.splice(0)) h.sock.destroy();
+        server.close();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  };
+
+  it("keeps the browser's Allow pop-up up across calls, takes the same request up once allowed, and asks once per session", async () => {
+    const gate = await allowGate();
+    const held = createMcpServer({ config: { ...config(), connect: gate.dir }, attachWaitMs: 1_500, allowHoldMs: 120_000 });
+    const c = await connectClient(held);
     const progress: string[] = [];
+    const call3 = async (name: string, args: Record<string, unknown> = {}) =>
+      (await c.callTool({ name, arguments: args }, undefined, { timeout: 60_000, onprogress: (p) => void progress.push(String(p.message ?? "")) })) as CallToolResult;
     try {
-      const r = (await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/account` } }, undefined, { timeout: 30_000, onprogress: (p) => void progress.push(String(p.message ?? "")) })) as CallToolResult;
+      // Nobody has answered yet: the call says so and returns, and the request stays (one pop-up).
+      const first = await call3("browser_navigate", { url: `${origin}/account?held` });
+      expect(first.isError).toBe(true);
+      expect(textOf(first)).toBe(
+        'NEEDS A PERSON: Your browser is showing an "Allow remote debugging?" pop-up for pilotfish and is waiting for the user\'s answer. Tell the user to click Allow in it (not Cancel); it stays up for about 2 min. Then call browser_resume: it takes up this same request, with no new pop-up.',
+      );
       expect(progress).toContain("Your browser is asking whether to allow pilotfish to control it: click Allow in its pop-up.");
-      expect(r.isError).toBe(true);
-      expect(textOf(r)).toBe("Could not attach to your browser: Allow was not chosen in its pop-up within 3 s. Ask the user to click Allow when your browser asks, then call browser_resume (or this tool again).");
-      expect(pending.session.attaches).toBe(0);
+      expect(gate.asks).toBe(1);
+      expect(gate.gone).toBe(0);
+      // Another call before the answer: the same request and pop-up, never a second one.
+      const second = await call3("browser_navigate", { url: `${origin}/account?held` });
+      expect(textOf(second)).toMatch(/^NEEDS A PERSON: Your browser is showing an "Allow remote debugging\?" pop-up/);
+      expect(progress).toContain("Your browser is still showing its pop-up asking whether to allow pilotfish to control it: click Allow in its pop-up.");
+      expect(gate.asks).toBe(1);
+      // The person clicks Allow while no call waits; browser_resume takes the allowed connection up.
+      gate.allow();
+      const resumed = await call3("browser_resume", { timeout_s: 30 });
+      expect(resumed.isError, textOf(resumed)).toBeFalsy();
+      expect(textOf(resumed)).toMatch(/^Attached to your browser\. The page:/);
+      expect(held.session.attaches).toBe(1);
+      const nav = await call3("browser_navigate", { url: `${origin}/account?held` });
+      expect(textOf(nav)).toContain("Signed in as Ada");
+      // Allow once per session: browser_close, then work again, on the same connection (no second pop-up).
+      expect(textOf(await call3("browser_close"))).toMatch(/^Closed pilotfish's tabs; your browser stays open/);
+      const again = await call3("browser_navigate", { url: `${origin}/account?after-close` });
+      expect(again.isError, textOf(again)).toBeFalsy();
+      expect(textOf(again)).toContain("Signed in as Ada");
+      expect(gate.asks).toBe(1);
+      expect(held.session.attaches).toBe(1);
     } finally {
       await c.close();
-      await pending.close();
-      for (const s of held) s.destroy();
-      silent.close();
-      rmSync(dir, { recursive: true, force: true });
+      await held.close();
+      gate.close();
+    }
+  });
+
+  it("says Cancel was chosen when the person refuses, and the next call asks again", async () => {
+    const gate = await allowGate();
+    const refused = createMcpServer({ config: { ...config(), connect: gate.dir }, attachWaitMs: 15_000, allowHoldMs: 120_000 });
+    const c = await connectClient(refused);
+    try {
+      const cancel = setTimeout(() => gate.deny(), 1_000);
+      const r = (await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/account` } }, undefined, { timeout: 60_000 })) as CallToolResult;
+      clearTimeout(cancel);
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/^Could not attach to your browser: it refused the connection \(.+\): Cancel was chosen in its pop-up, or remote debugging was turned off\. Ask the user to click Allow when your browser asks, then call browser_resume \(or this tool again\)\.$/);
+      expect(refused.session.attaches).toBe(0);
+      // A new request, a new pop-up.
+      gate.allow();
+      const r2 = (await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/account?retry` } }, undefined, { timeout: 60_000 })) as CallToolResult;
+      expect(r2.isError, textOf(r2)).toBeFalsy();
+      expect(gate.asks).toBe(2);
+    } finally {
+      await c.close();
+      await refused.close();
+      gate.close();
+    }
+  });
+
+  it("lets the pop-up go when nobody answers within the hold, or when the client goes away", async () => {
+    const gate = await allowGate();
+    const ignored = createMcpServer({ config: { ...config(), connect: gate.dir }, attachWaitMs: 1_000, allowHoldMs: 3_000 });
+    const c = await connectClient(ignored);
+    try {
+      const first = (await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/account` } })) as CallToolResult;
+      // What is left of the hold, as a person reads it (a loaded runner may take a moment of it).
+      expect(textOf(first)).toMatch(/it stays up for about \d s\./);
+      // Past the hold: the request (and its pop-up) is gone; the next call raises a new one.
+      expect(await until(() => gate.gone === 1, 5_000)).toBe(true);
+      const second = (await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/account` } })) as CallToolResult;
+      expect(textOf(second)).toMatch(/^NEEDS A PERSON: Your browser is showing an "Allow remote debugging\?" pop-up/);
+      expect(gate.asks).toBe(2);
+      // The client goes away while it waits: the request goes too, pop-up and all.
+      await c.close();
+      await ignored.close();
+      expect(await until(() => gate.gone === 2, 5_000)).toBe(true);
+      expect(ignored.session.attaches).toBe(0);
+    } finally {
+      await c.close().catch(() => undefined);
+      gate.close();
     }
   });
 });

@@ -90,19 +90,30 @@ export class WebSocketTransport implements Transport {
     ws.once("error", (err) => this.handleClose(`ws error: ${err.message}`));
   }
 
-  static connect(url: string, timeoutMs = 10_000): Promise<WebSocketTransport> {
+  /** `signal`: give up on a connection still opening (a browser waiting on its person's Allow drops its pop-up). */
+  static connect(url: string, timeoutMs = 10_000, signal?: AbortSignal): Promise<WebSocketTransport> {
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(new Error(`CDP WebSocket connect called off: ${url}`));
       const ws = new WebSocket(url, { perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 });
+      const onAbort = () => {
+        clearTimeout(timer);
+        ws.terminate();
+        reject(new Error(`CDP WebSocket connect called off: ${url}`));
+      };
       const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
         ws.terminate();
         reject(new Error(`CDP WebSocket connect timed out after ${timeoutMs}ms: ${url}`));
       }, timeoutMs);
+      signal?.addEventListener("abort", onAbort, { once: true });
       ws.once("open", () => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         resolve(new WebSocketTransport(ws));
       });
       ws.once("error", (err) => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         reject(err);
       });
     });

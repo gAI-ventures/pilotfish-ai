@@ -42,8 +42,10 @@ export type PageUnread = Extract<PageCheck, { unread: true }>;
 export interface SessionOptions {
   /** Extra launch options (tests pin a viewport, a Chromium path...). headless comes from the config. */
   launch?: Partial<LaunchOptions>;
-  /** PILOTFISH_CONNECT: how long the browser's Allow pop-up may wait for the person (default ATTACH_WAIT_MS; tests). */
+  /** PILOTFISH_CONNECT: how long one call waits on the browser's Allow pop-up (default ATTACH_WAIT_MS; tests). */
   attachWaitMs?: number;
+  /** PILOTFISH_CONNECT: how long the Allow request is held open across calls (default ALLOW_HOLD_MS; tests). */
+  allowHoldMs?: number;
   /** PILOTFISH_CONNECT: how long a person asked to turn remote debugging on is waited for (default SETUP_WAIT_MS; tests). */
   setupWaitMs?: number;
 }
@@ -56,6 +58,33 @@ export const ATTACH_WAIT_MS = 90_000;
 
 /** After this long with the connection still waiting, the person is told to click Allow in the browser's pop-up. */
 export const ALLOW_NOTICE_MS = 1_500;
+
+/**
+ * How long a request for the person's Allow is held open, across calls: the browser shows its pop-up for as long as the
+ * request waits and drops it the moment the request is given up, so a call that gave up after its own wait would leave
+ * nothing to click (1 Dec, live: the person read the agent's message, went to the browser, and the pop-up was gone; each
+ * retry raised a new one with a new wait). The call returns; the request, and the pop-up, stay until answered or this.
+ */
+export const ALLOW_HOLD_MS = 600_000;
+
+/** A wait as a person reads it: seconds under a minute, else whole minutes. */
+function span(ms: number): string {
+  return ms < 60_000 ? `${Math.max(1, Math.round(ms / 1_000))} s` : `${Math.round(ms / 60_000)} min`;
+}
+
+/**
+ * The person's browser shows its "Allow remote debugging?" pop-up for pilotfish and has not been answered yet: a step
+ * only they can take. Its message is a NEEDS A PERSON result; browser_resume (or any next call) takes up the same
+ * request, so no new pop-up is raised.
+ */
+export class AllowPending extends Error {
+  override readonly name = "AllowPending";
+  constructor(who: string, holdMs: number) {
+    super(
+      `NEEDS A PERSON: ${who} is showing an "Allow remote debugging?" pop-up for pilotfish and is waiting for the user's answer. Tell the user to click Allow in it (not Cancel); it stays up for about ${span(holdMs)}. Then call browser_resume: it takes up this same request, with no new pop-up.`,
+    );
+  }
+}
 
 /** How long browser_close waits, in the person's browser, for pilotfish's closed tabs to be gone before it replies. */
 const CLOSE_WAIT_MS = 3_000;
@@ -228,6 +257,10 @@ export class BrowserSession {
   attaches = 0;
   /** The person's tabs whose "Leave site?" is answered by staying (see adoptPersonTab). */
   private readonly guarded = new WeakSet<Page>();
+  /** The request the person's browser holds for its Allow pop-up: it outlives the call that made it (see attachTo). */
+  private pendingAttach: { spec: string; target: AttachTarget; done: Promise<Browser>; abort: AbortController; since: number } | null = null;
+  /** How long the current call waits on the Allow pop-up when not the default (browser_resume: what is left of its wait). */
+  private allowWaitMs: number | null = null;
   /** The person's tabs pilotfish was told to work in: never closed by it. */
   private readonly adopted = new Set<string>();
   /** The person's tabs as listed (`u<n>`), by target id: stable for the browser's life. */
@@ -362,26 +395,73 @@ export class BrowserSession {
     }
   }
 
-  /** Attach to the person's running browser (PILOTFISH_CONNECT), or throw what they can do about it. */
+  /**
+   * Attach to the person's running browser (PILOTFISH_CONNECT), or throw what they can do about it. The browser asks its
+   * person to Allow the connection and holds it until they answer: one request at a time, held across calls for up to
+   * ALLOW_HOLD_MS, so its pop-up stays up while the agent tells the person; a call that waits its own time out throws
+   * AllowPending and the next one takes up the same request.
+   */
   private async attachTo(spec: string): Promise<Browser> {
-    const target = await this.findBrowser(spec);
+    let pending = this.pendingAttach;
+    if (!pending || pending.spec !== spec) {
+      this.cancelPendingAttach();
+      const target = await this.findBrowser(spec);
+      const abort = new AbortController();
+      const done = connect(target.wsUrl, { ownTabsOnly: true, connectTimeoutMs: this.opts.allowHoldMs ?? ALLOW_HOLD_MS, signal: abort.signal });
+      const held = { spec, target, done, abort, since: Date.now() };
+      // Answered while no call waits: an Allow keeps the connection for the next call; anything else ends the request.
+      done.then(
+        (b) => {
+          if (this.pendingAttach !== held) void b.disconnect().catch(() => undefined);
+        },
+        () => {
+          if (this.pendingAttach === held) this.pendingAttach = null;
+        },
+      );
+      this.pendingAttach = pending = held;
+    }
+    const { target } = pending;
     this.browserLabel = target.label;
     const who = target.label.charAt(0).toUpperCase() + target.label.slice(1);
-    const wait = this.opts.attachWaitMs ?? ATTACH_WAIT_MS;
+    const wait = this.allowWaitMs ?? this.opts.attachWaitMs ?? ATTACH_WAIT_MS;
+    const hold = this.opts.allowHoldMs ?? ALLOW_HOLD_MS;
     // The browser holds the connection until its person answers its pop-up: say so while it waits.
-    const notice = setTimeout(() => this.notify(`${who} is asking whether to allow pilotfish to control it: click Allow in its pop-up.`), ALLOW_NOTICE_MS);
+    const shown = Date.now() - pending.since >= ALLOW_NOTICE_MS;
+    const notice = setTimeout(() => this.notify(`${who} is ${shown ? "still showing its pop-up asking" : "asking"} whether to allow pilotfish to control it: click Allow in its pop-up.`), shown ? 0 : ALLOW_NOTICE_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const browser = await connect(target.wsUrl, { ownTabsOnly: true, connectTimeoutMs: wait });
+      const browser = await Promise.race([pending.done, new Promise<null>((r) => (timer = setTimeout(() => r(null), wait)))]);
+      // Not answered yet: the request stays, and with it the pop-up, for the next call.
+      if (!browser) throw new AllowPending(who, Math.max(0, hold - (Date.now() - pending.since)));
+      this.pendingAttach = null;
+      // Allowed, then the browser closed before a call took it up: a new request.
+      if (browser.closed) return this.attachTo(spec);
       this.attaches++;
       return browser;
     } catch (e) {
+      if (e instanceof AllowPending) throw e;
+      if (this.pendingAttach === pending) this.pendingAttach = null;
       const m = (e as Error).message;
       const again = `${target.inspect ? ` Remote debugging must stay on (${target.inspect}).` : ""} Ask the user to click Allow when ${target.label} asks, then call browser_resume (or this tool again).`;
-      if (/timed out/i.test(m)) throw new Error(`Could not attach to ${target.label}: Allow was not chosen in its pop-up within ${Math.round(wait / 1_000)} s.${again}`);
-      throw new Error(`Could not attach to ${target.label}: it refused the connection (${m}): Allow was not chosen in its pop-up, or remote debugging was turned off.${again}`);
+      if (/timed out/i.test(m)) throw new Error(`Could not attach to ${target.label}: Allow was not chosen in its pop-up within ${span(hold)}, so it is gone.${again}`);
+      if (/called off/i.test(m)) throw new Error(`Could not attach to ${target.label}: the request was called off.${again}`);
+      throw new Error(`Could not attach to ${target.label}: it refused the connection (${m}): Cancel was chosen in its pop-up, or remote debugging was turned off.${again}`);
     } finally {
       clearTimeout(notice);
+      clearTimeout(timer);
     }
+  }
+
+  /** Give up a request the person's browser holds for its Allow (its pop-up goes), or a connection allowed but not taken up. */
+  private cancelPendingAttach(): void {
+    const pending = this.pendingAttach;
+    if (!pending) return;
+    this.pendingAttach = null;
+    pending.abort.abort();
+    void pending.done.then(
+      (b) => b.disconnect().catch(() => undefined),
+      () => undefined,
+    );
   }
 
   /**
@@ -391,6 +471,7 @@ export class BrowserSession {
   async attachWhenReady(ms: number): Promise<string | null> {
     return this.enqueue(async () => {
       if (!this.attached || this.launched) return null;
+      const started = Date.now();
       const found = await this.browserWhenReady(this.config.connect!, ms).catch((e: unknown) => (e as Error).message);
       if (typeof found === "string") return found;
       if (!found) {
@@ -401,11 +482,15 @@ export class BrowserSession {
           return (e as Error).message;
         }
       }
+      // The Allow pop-up waits as long as browser_resume was asked to.
+      this.allowWaitMs = Math.max(1_000, ms - (Date.now() - started));
       try {
         await this.ensure();
         return null;
       } catch (e) {
         return (e as Error).message;
+      } finally {
+        this.allowWaitMs = null;
       }
     });
   }
@@ -598,6 +683,8 @@ export class BrowserSession {
    * the browser is let go of, pilotfish's tabs left where the person can see what was done. Never closes their browser.
    */
   async close(o: { clientGone?: boolean } = {}): Promise<boolean> {
+    // The client went away: a request still waiting for the person's Allow goes, and its pop-up with it.
+    if (o.clientGone) this.cancelPendingAttach();
     return this.enqueue(async () => {
       const browser = this.browser ?? (this.launching ? await this.launching.catch(() => null) : null);
       if (!browser) return false;
