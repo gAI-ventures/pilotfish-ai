@@ -49,10 +49,10 @@ import {
 } from "@pilotfish/perception";
 import { buildTools, DEFAULT_TOOLS, ToolInputs, type ToolName } from "./tools.js";
 import { guardedView, SecretBroker, scrubDeep, type SecretSpec } from "./secrets.js";
-import { DefaultPolicy, gateLabel, isReloadKey, isSubmitKey, onlyAmountIn, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision } from "./policy.js";
+import { DefaultPolicy, gateLabel, heldKinds, isReloadKey, isSubmitKey, onlyAmountIn, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision, type WriteKind } from "./policy.js";
 import { carryChecked, checkedOnSite, commitKindOf, pressLed, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CheckedOnSite, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
 import { NOT_NOW } from "./pay-methods.js";
-import { cardField, isPayPlaceholder, payChoices, payFieldRefusal, payWays, pickNote, qrNode, readPayStage, unofferedNote, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
+import { cardField, isPayPlaceholder, linksAccount, payChoices, payFieldRefusal, paysHere, payWays, pickNote, qrNode, readPayStage, unofferedNote, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_FAST } from "./prompt.js";
 import { TabManager } from "./tabs.js";
 import { challengePolicy, MIN_POLL_MS, vendorClearMs, type ChallengePolicyOptions } from "./challenge-policy.js";
@@ -1196,6 +1196,22 @@ export interface RunShared {
   pay?: PayFlowState;
   /** What the last site's pay-step checks matched, with the total they saw (precommit.ts `carryChecked`). */
   checked?: CheckedOnSite;
+  /** The person held back a final step in this run (`HeldBack`): nothing sends the run on past it. */
+  heldBack?: HeldBack;
+}
+/**
+ * A final step the person held back during the run: they chose not to pay now on the payment card, declined the step's
+ * approval, or answered a question with words that hold it back ("stop here at the cart: do not go to payment"). The
+ * run ends there with what it has: no note sends a give-up back (`sendBack`) and the orchestrator adds no leg. 1 Dec,
+ * live: after "Don't pay yet" the keep-going note sent the executor back, and it went off to link a wallet to pay
+ * another way; after "stop here at the cart" the end check sent the run back to reach the checkout.
+ */
+export interface HeldBack {
+  kind: WriteKind;
+  site: string;
+  /** In the person's terms: "chose not to pay now", "declined", "said to stop before it". */
+  why: string;
+  at: number;
 }
 /**
  * A pay step in progress, from the person's pick until the page says done or failed (or `PAY_FLOW_MS` passes). Its
@@ -1871,8 +1887,16 @@ export class Agent {
   private fire(kind: string): void {
     this.fired.set(kind, (this.fired.get(kind) ?? 0) + 1);
   }
+  /** The person held back a final step of this kind on this page's site (the first one counts). */
+  private holdBack(kind: WriteKind, why: string): void {
+    this.shared.heldBack ??= { kind, site: siteOf(safeHost(this.page.url)), why, at: Date.now() };
+  }
+  /** Sites whose page that pays now (`paysHere`) a click in this run was made on: their wallet-link pages are the payment's. */
+  private readonly payPagesSeen = new Set<string>();
   /** A give-up sent back (once each): the unchecked options, the person's choice, or keep going; "" to take it. */
   private sendBack(input: Record<string, unknown>): string {
+    // The person held back a final step: their word ends the run, whatever is left of it.
+    if (this.shared.heldBack) return "";
     const u = this.uncheckedNote(input);
     if (u) return this.fire("unchecked_options"), u;
     const a = this.askPersonNote(input);
@@ -2559,6 +2583,8 @@ export class Agent {
         // A question sent back unasked (a progress note, sorted by a helper call that can take seconds) waited on nobody.
         const personAnswered = name === "ask_user" && !outcome.isError && !outcome.halt && durationMs >= PERSON_ANSWER_MS && !/\bnot asked\b/i.test(outcome.summary);
         if (personAnswered) this.shared.answeredAt = Date.now();
+        // An answer whose words hold back a final step ("stop here at the cart: do not go to payment") is the person's stop.
+        if (personAnswered && outcome.answered) for (const k of heldKinds(outcome.answered.answer)) this.holdBack(k, "said to stop before it");
         if (personAnswered && this.personStepsBack < PERSON_STEPS_BACK) {
           this.personStepsBack++;
           this.opts.maxSteps = (this.opts.maxSteps ?? 50) + 1;
@@ -4006,6 +4032,10 @@ export class Agent {
         if (way.kind === "stop" || way.kind === "select") return { isError: false, halt: true, summary: way.kind === "stop" ? "pay: not now" : "pay: method chosen", content: way.note };
         if (way.kind === "approved" && !picked) asked = true;
         if (way.kind === "approved" && decision.kind === "confirm") decision = { kind: "allow", note: "the person picked how to pay", write: "pay" };
+      } else if (name === "click" && typeof input["ref"] === "string") {
+        // Choosing how to pay on a payment page is the pay step's own choice, whatever the row's words: their way.
+        const way = await this.wayRowPick(task, input["ref"], target);
+        if (way && (way.kind === "stop" || way.kind === "select")) return { isError: false, halt: true, summary: way.kind === "stop" ? "pay: not now" : "pay: method chosen", content: way.note };
       }
       // The same step the person already approved in this run (the same kind of step on the same control of the same
       // site) is not asked again: a real run asked "Pay ₹158" three times after the person's yes.
@@ -4014,7 +4044,10 @@ export class Agent {
       if (decision.kind === "confirm") {
         if (!this.opts.askUser) return err(`This action requires human confirmation (${decision.reason}) but no confirmation channel is configured. Do not retry it; report via done(success=false) if it is required to complete the task.`);
         const answer = await this.opts.askUser(`Confirm action ${approvalText(name, input, target, safeHost(this.page.url), decision.write, decision.reason)} Reply "yes" to proceed.`);
-        if (!answer || !/^y(es)?$/i.test(answer.trim())) return err(`The user declined: ${decision.reason}. Do not retry this action.`);
+        if (!answer || !/^y(es)?$/i.test(answer.trim())) {
+          if (decision.write) this.holdBack(decision.write, "declined");
+          return err(`The user declined: ${decision.reason}. Do not retry this action.`);
+        }
         asked = true;
         this.shared.approved!.add(approvedKey);
       }
@@ -5424,6 +5457,10 @@ export class Agent {
         case "ask_user": {
           // A step only the person can take in the browser: handed over as one (never sorted, never turned into a text question).
           if (input["kind"] === "control") return await this.askControl(String(input["question"]));
+          // Linking another service's wallet or account to pay with, during this site's payment, is a step of the payment
+          // the person takes, never a sign-in to the site (1 Dec, live: "Link Walletly Account … enter mobile number" was
+          // put to the person as the site's saved sign-in having expired, and the site's profile marked signed out).
+          if ((input["kind"] === "login" || input["kind"] === "code" || !input["kind"] || input["kind"] === "question") && this.linksOtherAccount()) return await this.askPay(String(input["question"]));
           if (input["kind"] === "login") return await this.askLogin(String(input["question"]));
           // The phone number to sign in with, asked as a question or a code: the sign-in hand-off takes it (as a placeholder,
           // on the person's sign-in form), then the texted code comes as a code.
@@ -8852,6 +8889,40 @@ export class Agent {
   }
 
   /**
+   * The page links another service's account or wallet to pay with ("Link Walletly Account", "Enter mobile number to link
+   * your wallet") on a site whose pay step this run pressed or is paying on: a step of the payment (`linksAccount`).
+   */
+  private linksOtherAccount(): boolean {
+    const site = siteOf(safeHost(this.page.url));
+    if (!site || (this.shared.checked?.site !== site && this.shared.pay?.site !== site && !this.payPagesSeen.has(site))) return false;
+    const snap = this.lastSnapshot ?? this.turnSnapshot;
+    return !!snap && linksAccount(pageText(snap, { maxChars: 800, overlaysFirst: true }), site);
+  }
+
+  /**
+   * A click on one of a payment page's ways to pay: the way is the person's, as at the pay button (1 Dec, live: on a
+   * delivery app's payment page the executor opened "Wallets" to look for the UPI the person named, the payment card came
+   * up only because the row's subtitle named "Quick Pay", and a row without the word would have sent it on to link a
+   * wallet with nobody asked). Their words' own way, or one they already picked here, goes through; any other is asked on
+   * their payment card (`payWay`), and their pick is what gets selected. Only on a page that pays now (a pay control with
+   * an amount) listing two or more ways; null: not such a click.
+   */
+  private async wayRowPick(task: string, ref: string, target: string | undefined): Promise<{ kind: "none" | "approved" } | { kind: "select" | "stop"; note: string } | null> {
+    const site = siteOf(safeHost(this.page.url));
+    const nodes = (this.turnSnapshot ?? this.lastSnapshot)?.nodes ?? [];
+    if (!paysHere(nodes)) return null;
+    this.payPagesSeen.add(site);
+    if (this.payChosen.has(site) && this.shared.heldBack?.kind !== "pay") return null;
+    const ways = payWays(nodes);
+    if (ways.length < 2 || !ways.some((w) => w.ref === ref)) return null;
+    const words = this.opts.personWords ?? ownWordsOf(task);
+    const saved = this.opts.payMethods ? [...(await Promise.resolve(this.opts.payMethods()).catch(() => [] as SavedPayMethod[]))] : [];
+    const ch = payChoices(ways, saved, words, { upiEntry: !!upiField(nodes), cardEntry: !!cardField(nodes) });
+    if (ch.named && ch.of.get(ch.named.id)?.way?.ref === ref) return null;
+    return this.payWay(task, target, false);
+  }
+
+  /**
    * The way to pay, at the pay step (30 Nov; pay-flow.ts). The page's own ways (the site's saved cards and UPI IDs
    * among them), the person's saved ones the page can take, and their words make one choice: asked on the person's
    * payment card with the amount and the site when the step still needs their yes, or their words name no single way
@@ -8862,6 +8933,9 @@ export class Agent {
   private async payWay(task: string, target: string | undefined, needsYes: boolean): Promise<{ kind: "none" | "approved" } | { kind: "select" | "stop"; note: string }> {
     const host = safeHost(this.page.url);
     const site = siteOf(host);
+    // The person held the payment back in this run: no pay control and no other way to pay is tried, and nothing asked again.
+    const held = this.shared.heldBack;
+    if (held?.kind === "pay") return { kind: "stop", note: `The person ${held.why === "chose not to pay now" ? "chose not to pay now" : held.why === "declined" ? "declined the payment" : "asked to stop before paying"}. Do not press any pay control or choose another way to pay: call done(success=false) saying the order is ready at ${site}'s payment step, with its total.` };
     if (this.payChosen.has(site)) return { kind: "approved" };
     const words = this.opts.personWords ?? ownWordsOf(task);
     const snap = this.turnSnapshot ?? this.lastSnapshot;
@@ -8893,6 +8967,8 @@ export class Agent {
       ? await this.opts.askPay({ stage: "method", site, ...(amount ? { amount } : {}), options, ...(Object.keys(ch.allowNew).length ? { allowNew: ch.allowNew } : {}), ...(failed ? { failed } : {}), ...(note ? { note } : {}) })
       : await this.payByText(site, amount, options);
     if (!answer || answer.choice === "not_now") {
+      // No answer is no pick, and not the person's stop: only their "not now" holds the payment back for the run.
+      if (answer) this.holdBack("pay", "chose not to pay now");
       return { kind: "stop", note: `The person chose not to pay now. Do not press the pay or order button: call done(success=false) saying the order is ready at ${site}'s payment step, with its total and the ways to pay it offers.` };
     }
     if (answer.choice === "approve") {
@@ -9105,6 +9181,8 @@ export class Agent {
   private async askPay(reason: string): Promise<ToolOutcome> {
     const host = safeHost(this.page.url);
     const label = "ask_user: pay";
+    // The person held the payment back in this run: nothing of it is handed to them again.
+    if (this.shared.heldBack?.kind === "pay") return ok(`Not asked: the person ${this.shared.heldBack.why}. Call done(success=false) saying the order is ready at ${siteOf(host)}'s payment step, with its total.`, `${label}: held back`);
     if (!this.opts.onIntervention) return err(`No person is available to complete the payment on ${host}. Call done(success=false) saying the order is waiting for their payment, and how to pay (the method the page shows).`);
     const staged = await this.payStageCheck(true).catch(() => null);
     if (staged) return await this.withEvidence(async () => undefined, label, () => staged, { settle: false });
@@ -9140,6 +9218,7 @@ export class Agent {
     if (out.kind === "declined") {
       event("unresolved", out.waitedMs);
       if (f) this.endPayFlow("unknown", out.reason);
+      this.holdBack("pay", "declined");
       return ok(`The person did not complete the payment on ${host}${out.reason ? ` (${out.reason})` : ""}. Do not press pay again: call done(success=false) saying the order is waiting for their payment.`, `${label} declined`);
     }
     event("resolved", out.waitedMs);

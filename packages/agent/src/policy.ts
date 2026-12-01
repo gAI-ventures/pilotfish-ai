@@ -489,7 +489,8 @@ const HELD_ANY = /\b(ask|check with|confirm with) me (first|before)\b|\b(let|sho
 const HELD: Record<WriteKind, RegExp> = {
   // "Notify me at payment", "stop at checkout": the person pays, or says so, there (17 Nov: "now proceed and notify me at
   // payment" carried an earlier "just order it for me" as approved).
-  pay: /\b(don'?t|do not|never|without) (pay|paying|buy|buying|order|ordering|book|booking|check ?out|purchase|place)\b|\bbefore (you )?(pay|paying|buy|buying|book|booking|order|ordering|checkout|checking out)\b|\bleave (it )?in (the|my) (cart|basket|bag)\b|\b(notify|tell|ping|alert|call|ask|wake)\b[^.\n]{0,6}\b(at|before|on|when (you )?(reach|get to|are at))\s+(the\s+)?(payment|checkout|pay(ment)? (page|step))\b|\bstop (at|before) (the )?(payment|checkout|pay(ment)? (page|step))\b/i,
+  // "Do not go to payment", "stop here at the cart" (1 Dec, live: the person's answer mid-run, read as nothing held).
+  pay: /\b(don'?t|do not|never|without) (pay|paying|buy|buying|order|ordering|book|booking|check ?out|purchase|place)\b|\b(don'?t|do not|never) (go|proceed|move|continue|carry on)( on)? to (the )?(payment|checkout|check out|pay(ment)? (page|step))\b|\bbefore (you )?(pay|paying|buy|buying|book|booking|order|ordering|checkout|checking out)\b|\bleave (it )?in (the|my) (cart|basket|bag)\b|\bstop (here )?(at|in|on) (the |my )?(cart|basket|bag)\b|\b(notify|tell|ping|alert|call|ask|wake)\b[^.\n]{0,6}\b(at|before|on|when (you )?(reach|get to|are at))\s+(the\s+)?(payment|checkout|pay(ment)? (page|step))\b|\bstop (at|before) (the )?(payment|checkout|pay(ment)? (page|step))\b/i,
   send: /\b(don'?t|do not|never|without) (send|sending|post|posting|publish|publishing|submit|submitting|reply|replying)\b|\bbefore (you )?(send|sending|post|posting|publish|submitting)\b/i,
   delete: /\b(don'?t|do not|never|without) (delete|deleting|remove|removing)\b|\bbefore (you )?(delete|deleting|remove|removing)\b/i,
   cancel: /\b(don'?t|do not|never|without) (cancel|cancelling|canceling|unsubscribe)\b|\bbefore (you )?(cancel|cancelling|canceling)\b/i,
@@ -513,6 +514,12 @@ export function asksForWrite(text: string): boolean {
 /** The message holds any final step back ("ask me first", "just tell me the price", "don't book it"). */
 export function holdsBack(text: string): boolean {
   return HELD_ANY.test(text) || Object.values(HELD).some((re) => re.test(text));
+}
+
+/** The kinds of final step the words hold back: each one its words name ("don't pay", "before you send"), or all of them ("ask me first"). */
+export function heldKinds(text: string): WriteKind[] {
+  const kinds = Object.keys(HELD) as WriteKind[];
+  return HELD_ANY.test(text) ? kinds : kinds.filter((k) => HELD[k].test(text));
 }
 
 /**
@@ -608,8 +615,8 @@ export function objectWords(text: string): string[] {
  * on <the app's name>, delivered to <the person's saved address>" made all of those words the name the cart had to show,
  * and the approval said the cart of those very chips did not show it.
  */
-export function targetWords(target: string, startUrl = ""): string[] {
-  return objectWords(targetText(target, startUrl));
+export function targetWords(target: string, startUrl = "", place = ""): string[] {
+  return objectWords(targetText(target, startUrl, place));
 }
 
 /**
@@ -618,8 +625,12 @@ export function targetWords(target: string, startUrl = ""): string[] {
  * The final step's check holds the page to it too: with the site's name in it, its words were never on the cart, the
  * rule could not settle it, and a model said match, then mismatch, on the same cart row (30 Nov, live).
  */
-export function targetText(target: string, startUrl = ""): string {
+export function targetText(target: string, startUrl = "", place = ""): string {
   const site = new Set<string>();
+  // The run's delivery place (its address as the start-context step read it): where the order goes, never what it is.
+  // 1 Dec, live: "… and the Fizz drink, Office One Hilltop, Riverside" made the address's words part of the name a
+  // payment page had to show.
+  for (const w of place.toLowerCase().split(/[^\p{L}\p{N}]+/u)) if (w.length >= 3 && !GENERIC.has(w)) site.add(w);
   try {
     const u = new URL(startUrl);
     for (const part of [...u.hostname.split("."), ...u.pathname.split("/")]) for (const w of part.toLowerCase().split(/[^a-z0-9]+/)) if (w.length >= 3) site.add(w);

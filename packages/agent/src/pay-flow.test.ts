@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SnapNode } from "@pilotfish/perception";
-import { maskVpa, payChoices, payFieldKind, payFieldRefusal, payKindOf, payWays, qrNode, readPayStage, sameVpa, savedMarks, shownWay, unofferedNote, upiField, upiLinkOf, vpaHash, type SavedPayMethod } from "./pay-flow.js";
+import { linksAccount, maskVpa, payChoices, payFieldKind, payFieldRefusal, payKindOf, paysHere, payWays, qrNode, readPayStage, sameVpa, savedMarks, shownWay, unofferedNote, upiField, upiLinkOf, vpaHash, type SavedPayMethod } from "./pay-flow.js";
 import { maskNumber, SecretBroker } from "./secrets.js";
 
 /** A tiny tree: tag, attributes and state, children (strings are text nodes); `nodes` lists it depth first. */
@@ -47,7 +47,7 @@ describe("what a payment option is", () => {
       ["PayPal", "paypal"],
       ["Apple Pay", "apple_pay"],
       ["Google Pay", "google_pay"],
-      ["nitin@okhdfcbank", "upi"],
+      ["ravi@okhdfcbank", "upi"],
     ];
     for (const [label, kind] of cases) expect([label, payKindOf(label)]).toEqual([label, kind]);
   });
@@ -56,7 +56,7 @@ describe("what a payment option is", () => {
     expect(savedMarks("HDFC Bank Credit Card XXXX 1234")).toEqual({ last4: "1234" });
     expect(savedMarks("Visa •••• 4242")).toEqual({ last4: "4242" });
     expect(savedMarks("Card ending in 0005")).toEqual({ last4: "0005" });
-    expect(savedMarks("nitin@ybl")).toEqual({ vpa: "nitin@ybl" });
+    expect(savedMarks("ravi@ybl")).toEqual({ vpa: "ravi@ybl" });
     expect(savedMarks("Write to support@shop.example.com")).toEqual({});
     expect(savedMarks("Credit / Debit Card")).toEqual({});
   });
@@ -64,13 +64,13 @@ describe("what a payment option is", () => {
 
 describe("matching UPI IDs without keeping them", () => {
   it("masks as the server does, and matches a page's ID whole or masked", () => {
-    expect(maskVpa("nitin@okhdfcbank")).toBe("ni•••@okhdfcbank");
+    expect(maskVpa("ravi@okhdfcbank")).toBe("ra•••@okhdfcbank");
     expect(maskVpa("9876543210@ybl")).toBe("•••10@ybl");
-    const saved = { masked: maskVpa("nitin@ybl"), hash: vpaHash("nitin@ybl") };
-    expect(sameVpa("nitin@ybl", saved)).toBe(true);
-    expect(sameVpa("nikhil@ybl", saved)).toBe(false);
-    expect(sameVpa("ni****@ybl", saved)).toBe(true);
-    expect(sameVpa("ni****@okaxis", saved)).toBe(false);
+    const saved = { masked: maskVpa("ravi@ybl"), hash: vpaHash("ravi@ybl") };
+    expect(sameVpa("ravi@ybl", saved)).toBe(true);
+    expect(sameVpa("rahul@ybl", saved)).toBe(false);
+    expect(sameVpa("ra****@ybl", saved)).toBe(true);
+    expect(sameVpa("ra****@okaxis", saved)).toBe(false);
   });
 });
 
@@ -80,7 +80,7 @@ describe("the ways a payment page offers", () => {
     kids: [
       { tag: "h2", kids: ["Payment options"] },
       { tag: "div", kids: [radio("e1"), "HDFC Bank Credit Card XXXX 1234"] },
-      { tag: "div", kids: [radio("e2"), "nitin@ybl"] },
+      { tag: "div", kids: [radio("e2"), "ravi@ybl"] },
       { tag: "button", name: "Pay via UPI ID", ref: "e3" },
       { tag: "button", name: "Netbanking", ref: "e4" },
       { tag: "button", name: "Cash on Delivery", ref: "e5" },
@@ -95,7 +95,7 @@ describe("the ways a payment page offers", () => {
     const ways = payWays(page);
     expect(ways.map((w) => [w.label, w.kind, w.saved])).toEqual([
       ["HDFC Bank Credit Card XXXX 1234", "card", true],
-      ["nitin@ybl", "upi", true],
+      ["ravi@ybl", "upi", true],
       ["Credit / Debit Card", "card", false],
       ["Pay via UPI ID", "upi", false],
       ["Netbanking", "netbanking", false],
@@ -117,11 +117,11 @@ describe("the ways a payment page offers", () => {
 
   it("puts the site's saved card in place of the person's saved label, and offers their UPI ID where the page takes one", () => {
     const ways = payWays(page);
-    const ch = payChoices(ways, [card("pm_c", "1234"), upi("pm_u", "nitin@okhdfcbank"), bank("pm_b")], "", { upiEntry: false, cardEntry: false });
+    const ch = payChoices(ways, [card("pm_c", "1234"), upi("pm_u", "ravi@okhdfcbank"), bank("pm_b")], "", { upiEntry: false, cardEntry: false });
     const labels = ch.options.map((o) => `${o.label} [${o.source}]`);
     // The saved card label 1234 is the site's own card: no second entry for it.
     expect(labels).not.toContain("HDFC Bank Visa ••1234 [saved]");
-    expect(labels).toContain("UPI ni•••@okhdfcbank [saved]");
+    expect(labels).toContain("UPI ra•••@okhdfcbank [saved]");
     expect(labels).toContain("Net banking · HDFC Bank [saved]");
     expect(ch.of.get(ch.options.find((o) => o.label.startsWith("HDFC Bank Credit"))!.id)!.saved?.id).toBe("pm_c");
     // The suggestion: the site's card that is the person's default card.
@@ -131,9 +131,9 @@ describe("the ways a payment page offers", () => {
   });
 
   it("knows the person's UPI ID among the site's saved ones by its hash", () => {
-    const ch = payChoices(payWays(page), [upi("pm_u", "nitin@ybl")], "", { upiEntry: false, cardEntry: false });
+    const ch = payChoices(payWays(page), [upi("pm_u", "ravi@ybl")], "", { upiEntry: false, cardEntry: false });
     expect(ch.options.filter((o) => o.source === "saved")).toEqual([]);
-    expect(ch.of.get(ch.options.find((o) => o.label === "nitin@ybl")!.id)!.saved?.id).toBe("pm_u");
+    expect(ch.of.get(ch.options.find((o) => o.label === "ravi@ybl")!.id)!.saved?.id).toBe("pm_u");
   });
 
   it("takes the way the person's words name", () => {
@@ -147,7 +147,7 @@ describe("the ways a payment page offers", () => {
     // A UPI ID given whole that is not saved: typed as a new one.
     expect(payChoices(ways, [], "pay with rahul@okaxis", caps).namedUpi).toBe("rahul@okaxis");
     // "UPI" and three UPI ways on the page: the person picks among them, those first.
-    const ch = payChoices(ways, [upi("pm_u", "nitin@okhdfcbank")], "pay with UPI", caps);
+    const ch = payChoices(ways, [upi("pm_u", "ravi@okhdfcbank")], "pay with UPI", caps);
     expect(ch.named).toBeUndefined();
     expect(ch.narrowed).toBe(true);
     expect(ch.options.slice(0, 3).every((o) => o.kind === "upi")).toBe(true);
@@ -242,6 +242,79 @@ describe("masking a short number (a CVV) only as a number of its own", () => {
   });
 });
 
+describe("a saved card whose mask is drawn, not written (1 Dec, live)", () => {
+  // As the app builds it: a network logo, the owner's name in a button, four empty boxes painted as dots, the last 4, a
+  // ticked checkbox with no words, then the CVV box and "Pay 160" (its aria-label empty); other ways as rows below.
+  const cardRow = (name: string, last4: string, refs: [string, string, string, string]): Spec => ({
+    tag: "div",
+    kids: [
+      {
+        tag: "div",
+        kids: [
+          { tag: "div", attrs: { "aria-hidden": "true" }, kids: [{ tag: "img", attrs: { src: "https://media.example/logos/cards/mastercard", width: "36" } }] },
+          { tag: "div", kids: [{ tag: "div", kids: [{ tag: "div", role: "button", name: name, ref: refs[0], kids: [{ tag: "div", kids: [{ tag: "div", kids: [name] }] }, { tag: "div", kids: [{ tag: "div" }, { tag: "div" }, { tag: "div" }, { tag: "div" }, { tag: "div", kids: [last4] }] }] }] }] },
+          { tag: "div", kids: [{ tag: "div", kids: [{ tag: "div", role: "checkbox", attrs: { "aria-checked": "true" }, ref: refs[1] }] }] },
+        ],
+      },
+      { tag: "div", kids: [{ tag: "div", kids: [{ tag: "div", kids: [field(refs[2], { type: "tel", placeholder: "CVV", maxlength: "3" })] }, { tag: "div", kids: [{ tag: "button", name: "Pay 160", ref: refs[3], kids: [{ tag: "span", kids: ["Pay"] }, { tag: "span", kids: ["160"] }] }] }] }] },
+    ],
+  });
+  const ways = (rows: Spec[]) =>
+    tree({
+      tag: "main",
+      kids: [
+        { tag: "div", kids: ["Payment Options"] },
+        { tag: "div", kids: ["3 items, Total: ₹160"] },
+        { tag: "div", kids: ["Preferred Payment"] },
+        ...rows,
+        { tag: "div", role: "button", name: "Add New Card. Save and Pay via Cards.", ref: "e20", kids: ["Add New Card"] },
+        { tag: "div", role: "button", name: "Wallets. Walletly, PayCo & more", ref: "e21", kids: ["Wallets"] },
+        { tag: "div", role: "button", name: "Netbanking. Select from a list of banks", ref: "e22", kids: ["Netbanking"] },
+      ],
+    });
+
+  it("lists it first, as the site's card, ticked, with its own button as its ref", () => {
+    const w = payWays(ways([cardRow("ravi", "1881", ["e10", "e11", "e12", "e13"])]));
+    expect(w[0]).toMatchObject({ label: "ravi •••• 1881", kind: "card", saved: true, last4: "1881", checked: true, ref: "e10" });
+    expect(w.map((x) => x.label)).toEqual(["ravi •••• 1881", "Add New Card. Save and Pay via Cards.", "Wallets. Walletly, PayCo & more", "Netbanking. Select from a list of banks"]);
+    const ch = payChoices(w, [], "pay by UPI", { upiEntry: false, cardEntry: false });
+    expect(ch.options[0]).toMatchObject({ source: "site", kind: "card", label: "ravi •••• 1881" });
+  });
+
+  it("two such cards are two ways; four digits with no CVV box or network logo beside them are no card", () => {
+    const two = payWays(ways([cardRow("ravi", "1881", ["e10", "e11", "e12", "e13"]), cardRow("asha", "4242", ["e14", "e15", "e16", "e17"])]));
+    expect(two.filter((x) => x.saved).map((x) => x.label)).toEqual(expect.arrayContaining(["ravi •••• 1881", "asha •••• 4242"]));
+    // An order number, a year, a flat number: no card.
+    const plain = tree({
+      tag: "main",
+      kids: [
+        { tag: "div", kids: [{ tag: "div", kids: ["Order"] }, { tag: "div", kids: ["1881"] }] },
+        { tag: "div", kids: [{ tag: "div", kids: ["Since"] }, { tag: "div", kids: ["2019"] }, { tag: "button", name: "Pay 160", ref: "e1", kids: ["Pay 160"] }] },
+        { tag: "div", role: "button", name: "Netbanking", ref: "e2", kids: ["Netbanking"] },
+      ],
+    });
+    expect(payWays(plain).filter((x) => x.saved)).toEqual([]);
+  });
+
+  it("knows a page that pays now from one that only leads there", () => {
+    expect(paysHere(ways([cardRow("ravi", "1881", ["e10", "e11", "e12", "e13"])]))).toBe(true);
+    const cart = tree({ tag: "main", kids: [{ tag: "div", kids: ["To pay ₹166"] }, { tag: "div", role: "button", name: "Make payment, tap to go to payment", ref: "e1", kids: ["Proceed to Pay"] }, { tag: "div", role: "button", name: "Pay on Delivery", ref: "e2", kids: ["Pay on Delivery"] }] });
+    expect(paysHere(cart)).toBe(false);
+  });
+});
+
+describe("a page that links another service's wallet or account to pay with (1 Dec, live)", () => {
+  it("is told from a sign-in to the site itself", () => {
+    expect(linksAccount("Link Walletly Account\n3 items, Total: ₹160\nEnter mobile number to link Walletly account", "quickcart.example")).toBe(true);
+    expect(linksAccount("Link your wallet to pay faster", "shop.example")).toBe(true);
+    expect(linksAccount("Connect your PayPal account", "shop.example")).toBe(true);
+    expect(linksAccount("Sign in to link your Quickcart account", "quickcart.example")).toBe(false);
+    expect(linksAccount("Link your existing account", "shop.example")).toBe(false);
+    expect(linksAccount("Log in with your phone number", "shop.example")).toBe(false);
+    expect(linksAccount("Enter mobile number to link account", "shop.example")).toBe(false);
+  });
+});
+
 describe("a payment page whose saved card is a row of text (30 Nov, live)", () => {
   // "Preferred payment": the person's card ticked above its CVV box and Pay button, then the other ways as rows.
   const page = () =>
@@ -249,9 +322,9 @@ describe("a payment page whose saved card is a row of text (30 Nov, live)", () =
       tag: "main",
       kids: [
         { tag: "h2", kids: ["Preferred Payment"] },
-        { tag: "div", kids: [{ tag: "div", kids: ["nitin", " | ", "•••• 9006"] }, { tag: "input", attrs: { type: "password", placeholder: "CVV" }, ref: "e1", role: "textbox" }, { tag: "button", name: "Pay 187", ref: "e2", kids: ["Pay 187"] }] },
+        { tag: "div", kids: [{ tag: "div", kids: ["ravi", " | ", "•••• 1881"] }, { tag: "input", attrs: { type: "password", placeholder: "CVV" }, ref: "e1", role: "textbox" }, { tag: "button", name: "Pay 187", ref: "e2", kids: ["Pay 187"] }] },
         { tag: "div", role: "button", name: "Add New Card. Save and Pay via Cards.", ref: "e3", kids: ["Add New Card"] },
-        { tag: "div", role: "button", name: "Wallets. PhonePe, Amazon Pay & more", ref: "e4", kids: ["Wallets"] },
+        { tag: "div", role: "button", name: "Wallets. Walletly, Quick Pay & more", ref: "e4", kids: ["Wallets"] },
         { tag: "div", role: "button", name: "Netbanking. Select from a list of banks", ref: "e5", kids: ["Netbanking"] },
         { tag: "div", role: "button", name: "Pay on Delivery. Pay in cash or pay online.", ref: "e6", kids: ["Pay on Delivery"] },
       ],
@@ -259,13 +332,13 @@ describe("a payment page whose saved card is a row of text (30 Nov, live)", () =
 
   it("lists the site's saved card first-class, as the site's, beside the page's other ways", () => {
     const ways = payWays(page());
-    const saved = ways.find((w) => w.last4 === "9006");
+    const saved = ways.find((w) => w.last4 === "1881");
     expect(saved).toMatchObject({ kind: "card", saved: true });
-    expect(saved!.label).toContain("9006");
-    expect(ways.filter((w) => w.last4 === "9006")).toHaveLength(1);
+    expect(saved!.label).toContain("1881");
+    expect(ways.filter((w) => w.last4 === "1881")).toHaveLength(1);
     const ch = payChoices(ways, [], "go to checkout and make the payment", { upiEntry: false, cardEntry: false });
-    expect(ch.options[0]).toMatchObject({ source: "site", kind: "card", label: "nitin •••• 9006" });
-    expect(ch.options.map((o) => o.label)).toEqual(expect.arrayContaining(["Wallets (PhonePe, Amazon Pay & more)", "Netbanking", "Pay on Delivery"]));
+    expect(ch.options[0]).toMatchObject({ source: "site", kind: "card", label: "ravi •••• 1881" });
+    expect(ch.options.map((o) => o.label)).toEqual(expect.arrayContaining(["Wallets (Walletly, Quick Pay & more)", "Netbanking", "Pay on Delivery"]));
   });
 
   it("says on the card a way the words name that the page does not offer", () => {
@@ -278,7 +351,7 @@ describe("a payment page whose saved card is a row of text (30 Nov, live)", () =
   });
 
   it("shows a way's name, with the names a subtitle lists and without instructions", () => {
-    expect(shownWay("Wallets. PhonePe, Amazon Pay & more")).toBe("Wallets (PhonePe, Amazon Pay & more)");
+    expect(shownWay("Wallets. Walletly, Quick Pay & more")).toBe("Wallets (Walletly, Quick Pay & more)");
     expect(shownWay("Netbanking. Select from a list of banks")).toBe("Netbanking");
     expect(shownWay("Add New Card. Save and Pay via Cards.")).toBe("Add New Card");
     expect(shownWay("Pay on Delivery. Pay in cash or pay online.")).toBe("Pay on Delivery");

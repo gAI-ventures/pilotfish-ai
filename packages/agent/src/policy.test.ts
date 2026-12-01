@@ -547,6 +547,19 @@ describe("a final step is on what the person named (19 Nov)", () => {
     expect(objectShown(["bangalore"], northgate)).toBe(true);
   });
 
+  it("the person's stop mid-run, in their words: the kinds of final step it holds back (1 Dec, live)", async () => {
+    const { heldKinds, approvedByWords } = await import("./policy.js");
+    expect(heldKinds("Yes, that is the right item. Stop here at the cart: do not go to payment.")).toEqual(["pay"]);
+    expect(heldKinds("don't proceed to checkout yet")).toEqual(["pay"]);
+    expect(heldKinds("Leave it in the cart")).toEqual(["pay"]);
+    expect(heldKinds("Don't send it, I'll read it first")).toEqual(["send"]);
+    expect(heldKinds("Ask me first")).toEqual(expect.arrayContaining(["pay", "send", "delete"]));
+    // Words that ask for the step, or answer something else, hold nothing back.
+    for (const t of ["Yes, that is the right item.", "Go to checkout and make the payment by UPI.", "The second address, please", "Office One Hilltop"]) expect([t, heldKinds(t)]).toEqual([t, []]);
+    expect(approvedByWords("Go to checkout and make the payment by UPI.")).toContain("pay");
+    expect(approvedByWords("Add 3 packs to the cart and stop at the cart, do not go to payment")).not.toContain("pay");
+  });
+
   it("a name with an apostrophe is met by the page however the apostrophe is written, or without one (1 Dec, live: a cart of exactly what was asked 'did not show' it)", async () => {
     const { objectShown, objectWords } = await import("./policy.js");
     const kays = objectWords("3 packs of Kay's Classic Salted crisps");

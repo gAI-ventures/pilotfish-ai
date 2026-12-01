@@ -108,7 +108,7 @@ export function savedMarks(text: string): { last4?: string; vpa?: string } {
   return { ...(l ? { last4: l } : {}), ...(v ? { vpa: v.toLowerCase() } : {}) };
 }
 
-/** A UPI ID with most of its name hidden, as the server masks it ("ni•••@okhdfcbank"). */
+/** A UPI ID with most of its name hidden, as the server masks it ("ra•••@okhdfcbank"). */
 export function maskVpa(vpa: string): string {
   const [name = "", handle = ""] = vpa.toLowerCase().split("@");
   if (/^\d{6,}$/.test(name)) return `•••${name.slice(-2)}@${handle}`;
@@ -189,7 +189,7 @@ export function payWays(nodes: readonly SnapNode[]): PageWay[] {
     if (payKindOf(label) === "other") continue;
     add(label, n.ref, n.checked === true || n.selected === true || n.attrs["aria-selected"] === "true");
   }
-  // A card the site keeps, shown as a row of text rather than a choice of its own (30 Nov, live: "nitin •••• 9006"
+  // A card the site keeps, shown as a row of text rather than a choice of its own (30 Nov, live: "ravi •••• 1881"
   // ticked above its CVV box and the Pay button was missing from the person's payment card): the site's saved card.
   for (const n of nodes) {
     if (n.tag !== "#text" || !LAST4.test(n.text ?? "")) continue;
@@ -202,7 +202,128 @@ export function payWays(nodes: readonly SnapNode[]): PageWay[] {
     // The card the site keeps for the person comes first, as on the page.
     if (out.length > before) out.unshift(out.pop()!);
   }
+  // A card the site keeps whose mask is drawn rather than written: its dots are empty boxes the page's style paints,
+  // so its text is the owner's name and four digits alone (1 Dec, live: "ravi" in a button, four empty boxes, "1881",
+  // a ticked checkbox with no words, the CVV box and "Pay 160", and the person's card listed every way but this one).
+  // Four bare digits make a card only in a short row that also holds the card's CVV field or a card network's logo.
+  for (const n of nodes) {
+    const digits = (n.text ?? "").trim();
+    if (n.tag !== "#text" || !/^\d{4}$/.test(digits) || out.some((w) => w.last4 === digits)) continue;
+    const row = drawnMaskRow(n, digits);
+    if (!row) continue;
+    // The row's own tick is this card, not a way of its own: a checkbox with no words took a neighbour's ("Add New Card").
+    for (let i = out.length - 1; i >= 0; i--) {
+      if (out[i]!.ref && row.choices.includes(out[i]!.ref!)) {
+        seen.delete(out[i]!.label.toLowerCase());
+        out.splice(i, 1);
+      }
+    }
+    const before = out.length;
+    add(row.label, row.ref, row.checked);
+    if (out.length > before) out.unshift(out.pop()!);
+  }
   return out;
+}
+
+/**
+ * The page pays now: a control whose own words say pay or place the order with an amount on it ("Pay ₹160", "Pay 160"
+ * with its ₹ an icon, "Place order ₹387"), as a payment page's are; a cart's "Proceed to Pay" names no amount.
+ */
+export function paysHere(nodes: readonly SnapNode[]): boolean {
+  return nodes.some((n) => {
+    if (n.visible === false || !(n.tag === "button" || n.role === "button" || n.tag === "a" || n.role === "link")) return false;
+    const words = `${n.name || textUnderAll(n)}`.replace(/\s+/g, " ").trim();
+    // Its spans' words run together in its name when the page sets them apart by style alone ("Pay160").
+    return words.length <= 40 && /^(?:pay(?: now)?|place (?:the |your )?order|complete (?:the )?payment|make (?:the )?payment)(?:\b|(?=[\d₹$€£]))/i.test(words) && /\d/.test(words);
+  });
+}
+
+/** "Link Walletly Account", "link your wallet", "Connect your PayPal account": a service's account or wallet linked to pay with. */
+const LINKS = /\b(?:link|connect)\s+(?:your\s+|a\s+|an\s+)?(?:([\p{L}][\p{L}\p{N}&.'-]*(?:\s+[\p{L}][\p{L}\p{N}&.'-]*)?)\s+)?(account|wallet)\b/iu;
+/** Words that name no other service: the site's own account, any account. */
+const NOT_A_SERVICE = /^(?:existing|this|that|same|other|another|new|old|my|the|social|user|customer|bank)$/i;
+
+/**
+ * The page asks to link another service's account or wallet to pay with ("Link Walletly Account", "Enter mobile number to
+ * link your wallet"), not to sign in to `site` itself: a wallet, or an account named by a service other than the site.
+ */
+export function linksAccount(text: string, site: string): boolean {
+  const m = LINKS.exec(text);
+  if (!m) return false;
+  if (m[2]!.toLowerCase() === "wallet") return true;
+  const name = (m[1] ?? "").trim();
+  if (!name || NOT_A_SERVICE.test(name)) return false;
+  const own = site.split(".")[0]!.toLowerCase();
+  return !name.toLowerCase().split(/\s+/).some((w) => w === own);
+}
+
+/** A card network named by a logo's address or alt text, or a control's words. */
+const NETWORK = /\b(?:visa|master ?card|rupay|amex|american ?express|maestro|diners|discover|jcb)\b/i;
+/** Four digits alone among a row's words. */
+const BARE_LAST4 = /^\d{4}$/;
+
+/**
+ * The row a card's last four digits sit in when its mask is drawn (`payWays`): the nearest box, within eight levels, that
+ * also holds the card's CVV field or a network's logo, with at most 60 characters of words, no heading and no other
+ * four digits in it (two would be two cards). Its label is its words with the digits shown masked ("ravi •••• 1881"),
+ * its ref the nearest control on the way up (the row's own button), else its checkbox or radio; ticked when either is.
+ */
+function drawnMaskRow(n: SnapNode, last4: string): { label: string; ref?: string; checked: boolean; choices: string[] } | null {
+  let ref: string | undefined;
+  for (let a = n.parent, i = 0; a && i < 8; a = a.parent, i++) {
+    if (hasHeading(a)) return null;
+    if (!ref && a.ref && a.tag !== "#text") ref = a.ref;
+    const words = cardRowWords(a);
+    if (words.join(" ").length > 60 || words.filter((w) => BARE_LAST4.test(w)).length > 1) return null;
+    const inside = descendants(a);
+    const cvv = inside.some((c) => isField(c) && payFieldKind(c) === "card_cvv");
+    const logo = inside.some((c) => (c.tag === "img" && NETWORK.test(`${c.attrs["alt"] ?? ""} ${c.attrs["src"] ?? ""}`)) || (!!c.name && NETWORK.test(c.name) && c.name.length <= 30));
+    if (!cvv && !logo) continue;
+    const tick = inside.find((c) => (c.role === "checkbox" || c.role === "radio") && c.ref);
+    const checked = inside.some((c) => (c.role === "checkbox" || c.role === "radio") && (c.checked === true || c.attrs["aria-checked"] === "true"));
+    const label = words.map((w) => (w === last4 ? `•••• ${last4}` : w)).join(" ");
+    const r = ref ?? tick?.ref;
+    const choices = inside.filter((c) => (c.role === "checkbox" || c.role === "radio") && c.ref).map((c) => c.ref!);
+    return { label, ...(r ? { ref: r } : {}), checked, choices };
+  }
+  return null;
+}
+
+/** Every node under a box, in page order. */
+function descendants(a: SnapNode): SnapNode[] {
+  const out: SnapNode[] = [];
+  const stack = [...a.children].reverse();
+  while (stack.length) {
+    const c = stack.pop()!;
+    out.push(c);
+    for (let i = c.children.length - 1; i >= 0; i--) stack.push(c.children[i]!);
+  }
+  return out;
+}
+
+/** A card row's words: its text in order, never a field's, a separator's or an action control's ("Pay 160", "Remove"). */
+function cardRowWords(a: SnapNode): string[] {
+  const out: string[] = [];
+  const stack = [...a.children].reverse();
+  while (stack.length) {
+    const c = stack.pop()!;
+    if (isField(c)) continue;
+    if ((c.tag === "button" || c.role === "button") && ACTION.test(`${c.name || textUnderAll(c)}`.replace(/\s+/g, " ").trim())) continue;
+    if (c.tag === "#text") {
+      const t = (c.text ?? "").replace(/\s+/g, " ").trim();
+      if (t && !/^[|•·*\-–—/]+$/.test(t)) out.push(t);
+    }
+    for (let i = c.children.length - 1; i >= 0; i--) stack.push(c.children[i]!);
+  }
+  return out;
+}
+
+/** A node's text, its text nodes joined. */
+function textUnderAll(a: SnapNode): string {
+  return descendants(a)
+    .filter((c) => c.tag === "#text")
+    .map((c) => c.text ?? "")
+    .join(" ");
 }
 
 /** The words of a row a masked card number sits in (its owner's name, the network), up to 60 characters; its ref and state. */
@@ -248,7 +369,7 @@ function textUnder(a: SnapNode): string {
 
 /**
  * A way's name as the person's card shows it: a page's "Title. Subtitle" joined into one name becomes "Title (names)"
- * when the subtitle lists names ("Wallets. PhonePe, Amazon Pay & more" → "Wallets (PhonePe, Amazon Pay & more)"), else
+ * when the subtitle lists names ("Wallets. Walletly, Quick Pay & more" → "Wallets (Walletly, Quick Pay & more)"), else
  * the title alone ("Netbanking. Select from a list of banks" → "Netbanking").
  */
 export function shownWay(label: string): string {
