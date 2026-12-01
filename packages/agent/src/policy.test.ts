@@ -547,6 +547,26 @@ describe("a final step is on what the person named (19 Nov)", () => {
     expect(objectShown(["bangalore"], northgate)).toBe(true);
   });
 
+  it("a name with an apostrophe is met by the page however the apostrophe is written, or without one (1 Dec, live: a cart of exactly what was asked 'did not show' it)", async () => {
+    const { objectShown, objectWords } = await import("./policy.js");
+    const kays = objectWords("3 packs of Kay's Classic Salted crisps");
+    expect(kays).toEqual(["kay's", "classic", "salted", "crisps"]);
+    // The person's curly apostrophe gives the same words; a count's qualifier is no part of the name.
+    expect(objectWords("exactly 3 packs of Kay’s Classic Salted crisps")).toEqual(kays);
+    expect(objectWords("roughly 2 packs of O’Neill's oats")).toEqual(["o'neill's", "oats"]);
+    // The cart row as a delivery app prints it: straight, curly or modifier-letter apostrophe, or none.
+    for (const row of ["Kay's (Classic Salted) Crunchy Potato Crisps, 51 g", "Kay’s (Classic Salted) Crunchy Potato Crisps, 51 g", "Kayʼs Classic Salted Crisps", "KAYS Classic Salted Crisps 51g"]) {
+      expect([row, objectShown(kays, row)]).toEqual([row, true]);
+    }
+    // Typed without one, met by a page with one; a word inside it still matches its parts as before.
+    expect(objectShown(["kays", "crisps"], "Kay's Crisps")).toBe(true);
+    expect(objectShown(["neill"], "O'Neill's Oats")).toBe(true);
+    // Another brand, or a name missing a word, is still not shown.
+    expect(objectShown(kays, "Ray's (Classic Salted) Crunchy Potato Crisps")).toBe(false);
+    expect(objectShown(kays, "Kayo Classic Salted Crisps")).toBe(false);
+    expect(objectShown(kays, "Kay's Masala Crisps")).toBe(false);
+  });
+
   it("booking controls are final steps; choosing one is not", async () => {
     const p = new DefaultPolicy();
     const at = (target: string) => p.check({ tool: "click", input: { ref: "e1" }, url: "https://desks.example/checkout", target, task: "book lvp" });
@@ -572,6 +592,20 @@ describe("a final step is on what the person named (19 Nov)", () => {
     // Nothing named: as before.
     p.expect([]);
     expect((await pay("Northgate Tower, Hillside")).kind).toBe("allow");
+  });
+
+  it("an approved pay step on a cart that shows the named item with an apostrophe goes through; another item is still asked about", async () => {
+    const { targetWords } = await import("./policy.js");
+    const p = new DefaultPolicy();
+    p.approve({ kinds: ["pay"] });
+    p.expect(targetWords("3 packs of Kay's Classic Salted crisps (51 g)", "https://www.quickcart.example/express"));
+    const pay = (page: string) =>
+      p.check({ tool: "click", input: { ref: "e1" }, url: "https://www.quickcart.example/checkout", target: '<button aria-label="Make payment, tap to go to payment">Proceed to Pay</button>', task: "make the payment", pageText: async () => page });
+    expect((await pay("Your cart\nKay’s (Classic Salted) Crunchy Potato Crisps, 51 g\nqty 3\n₹60\nTo Pay ₹166")).kind).toBe("allow");
+    expect((await pay("Your cart\nKay's (Classic Salted) Crunchy Potato Crisps, 51 g\nqty 3\n₹60\nTo Pay ₹166")).kind).toBe("allow");
+    const other = await pay("Your cart\nRay's (Classic Salted) Crunchy Potato Crisps, 51 g\nqty 3\n₹60\nTo Pay ₹166");
+    expect(other.kind).toBe("confirm");
+    expect((other as { reason: string }).reason).toContain("the person asked for kay's classic salted crisps, which this page does not show");
   });
 });
 

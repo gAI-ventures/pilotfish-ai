@@ -547,7 +547,7 @@ const OBJECT_END = /[,.;:!?\n(]|\s[-–—]\s|\b(?:with|using|via|on|from|paying
 const GENERIC = new Set(
   (
     "a an the my our your his her their me us him them it its this that these those same one ones another other others any some each " +
-    "for to of in at on by from into onto near around about as is be are was and or but so if it's its i you we he she they please pls kindly also again just only too " +
+    "for to of in at on by from into onto near around about exactly approximately approx roughly as is be are was and or but so if it's its i you we he she they please pls kindly also again just only too " +
     "now today tonight tomorrow yesterday day days daily every each weekday weekdays weekends week weekly weekend month monthly morning afternoon evening night noon am pm hr hrs hour hours " +
     "monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun next this coming " +
     "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec " +
@@ -578,10 +578,23 @@ export function namedObject(text: string): string[] {
   return [];
 }
 
+/** Every apostrophe a page or a person types: straight, curly (’ ‘), the modifier letter (ʼ), a backtick. */
+const APOSTROPHE = /['’‘ʼ`]/gu;
+/** A word with its apostrophes ("kay's", "o'neill", "kay’s"). */
+const WORD_WITH_APOSTROPHE = /[\p{L}\p{N}]+(?:['’‘ʼ`][\p{L}\p{N}]+)*/gu;
+
+/**
+ * A word as names are compared: apostrophes dropped, so "Kay's", "Kay’s" and "Kays" are one word. 1 Dec, live (a
+ * grocery app): the person's "Kay's" stayed one word while the cart's "Kay's" was read as "kay" and "s", so a cart
+ * holding exactly what they asked for "did not show" it and the pay step their words approved was asked about.
+ */
+const compareKey = (w: string): string => w.replace(APOSTROPHE, "");
+
 /** The distinctive words of a name: lowercased, generic words, numbers and times (9am, 10th, 2l) left out. */
 export function objectWords(text: string): string[] {
   const out: string[] = [];
-  for (const w of text.toLowerCase().match(/[\p{L}\p{N}]+(?:'[\p{L}]+)?/gu) ?? []) {
+  for (const m of text.toLowerCase().match(WORD_WITH_APOSTROPHE) ?? []) {
+    const w = m.replace(APOSTROPHE, "'");
     if (w.length < 2 || GENERIC.has(w) || /^\d/.test(w) || out.includes(w)) continue;
     out.push(w);
   }
@@ -641,8 +654,14 @@ function oneEdit(a: string, b: string): boolean {
  * on something else, or on something the page does not name, and either way not on what the person said.
  */
 export function objectShown(named: readonly string[], text: string): boolean {
-  const seen = new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
-  const has = (w: string): boolean => {
+  // Each word whole and apostrophe-free ("kays"), and its parts as before ("kay", "s"), so a name given either way is met.
+  const seen = new Set<string>();
+  for (const t of text.toLowerCase().match(WORD_WITH_APOSTROPHE) ?? []) {
+    seen.add(compareKey(t));
+    for (const part of t.split(APOSTROPHE)) if (part) seen.add(part);
+  }
+  const has = (word: string): boolean => {
+    const w = compareKey(word);
     const stem = w.length > 5 ? w.slice(0, w.length - 2) : w;
     for (const s of seen) if (s === w || s.startsWith(stem) || (w.length >= 6 && oneEdit(s, w))) return true;
     return false;
