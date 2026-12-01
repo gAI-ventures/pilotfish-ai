@@ -655,6 +655,16 @@ function lineWith(text: string, said: string): string {
   return text.slice(start, end < 0 ? Math.min(text.length, i + said.length + 60) : Math.min(end, i + said.length + 60)).trim();
 }
 
+/**
+ * A page's rows: its lines up to ROW_CHARS long (a cart line with its name, size, count and price). One line only: lines
+ * joined would pair one row's name with the next row's count (a suggestion under a cart line). A row split across lines
+ * is left to the model, as before.
+ */
+function rowsOf(page: string): string[] {
+  return page.split("\n").map((l) => l.trim()).filter((l) => l && l.length <= ROW_CHARS);
+}
+const ROW_CHARS = 220;
+
 /** The rules' pass over one field: decided ("match", "mismatch"), or open with what they lean to. */
 function byRule(w: Want, facts: PageFacts): FieldCheck | Open | null {
   const all = `${facts.control}\n${facts.near}\n${facts.page}`;
@@ -674,6 +684,14 @@ function byRule(w: Want, facts: PageFacts): FieldCheck | Open | null {
       const site = (facts.host ?? "").toLowerCase();
       const rest = words.filter((x) => !(x.length >= 3 && site.split(".").includes(x))).map(singular);
       if (!rest.length || objectShown(rest, near) || objectShown(rest, squash(near))) return { field: w.field, want: w.want, verdict: "match", by: "rule" };
+      // Or a row of the page that names it and shows the count the person asked for: the item's own line in a cart
+      // ("Kay's (Classic Salted) Crisps, 51 g, quantity 2"), where the step's control sits apart in a footer. A list of
+      // other items (recommendations, recently viewed) shows no count of them. 1 Dec, live: the name was only in the
+      // cart's rows, a model judged that very row a mismatch, and the person was asked about their own cart.
+      const counts = w.field === "item" ? quantitiesIn(w.want) : [];
+      if (rest.length && counts.length && rowsOf(facts.page).some((row) => (objectShown(rest, row) || objectShown(rest, squash(row))) && counts.every((q) => quantityShown(q, row)))) {
+        return { field: w.field, want: w.want, verdict: "match", by: "rule" };
+      }
       return { want: w, lean: "not_shown" };
     }
     case "date": {
@@ -838,6 +856,17 @@ export function checkedOnSite(result: PrecommitResult, prior: CheckedOnSite | un
   const keys = new Set(same ? prior.keys : []);
   for (const f of result.fields) if (f.verdict === "match") keys.add(checkKey(f));
   return { site: at.site, keys, amount: at.amount?.value ?? null, url: pageOf(at.url), at: now };
+}
+
+/**
+ * The person said yes to a pay step whose check did not match: what that page showed is what they approved, recorded as
+ * checked for the site's next pay step (`carryChecked`), as a match is. 1 Dec, live: the person approved the cart's
+ * "Proceed to Pay" after a model's mismatch, and the payment page it opened, listing only the total, was "not shown"
+ * the cart's count and asked them again with a plain yes/no instead of their payment card.
+ */
+export function approvedOnSite(result: PrecommitResult, prior: CheckedOnSite | undefined, at: CheckWhere): CheckedOnSite | undefined {
+  if (!result.fields.length) return prior;
+  return checkedOnSite({ verdict: "match", fields: result.fields.map((f): FieldCheck => ({ ...f, verdict: "match" })) }, prior, at);
 }
 
 /** A text clipped to `max` characters, from its start. */

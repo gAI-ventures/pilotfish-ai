@@ -50,7 +50,7 @@ import {
 import { buildTools, DEFAULT_TOOLS, ToolInputs, type ToolName } from "./tools.js";
 import { guardedView, SecretBroker, scrubDeep, type SecretSpec } from "./secrets.js";
 import { DefaultPolicy, gateLabel, heldKinds, isReloadKey, isSubmitKey, onlyAmountIn, parseMoney, totalFromText, type ActionPolicy, type Money, type PolicyDecision, type WriteKind } from "./policy.js";
-import { carryChecked, checkedOnSite, commitKindOf, pressLed, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CheckedOnSite, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
+import { approvedOnSite, carryChecked, checkedOnSite, commitKindOf, pressLed, commitOutcome, guardFor, placeOf, modelFieldCheck, personWordsOf, regionText, removalCheck, removalLine, rowText, verifyBeforeCommit, ymdOf, REGION_CHARS, type CheckedOnSite, type CheckWhere, type CommitKind, type PageFacts, type PersonWords, type PrecommitEvent, type PrecommitOptions, type PrecommitResult } from "./precommit.js";
 import { NOT_NOW } from "./pay-methods.js";
 import { cardField, isPayPlaceholder, linksAccount, payChoices, payFieldRefusal, paysHere, payWays, pickNote, qrNode, readPayStage, unofferedNote, upiField, upiLinkOf, vpaHash, type PayAnswer, type PayAsk, type PayChoice, type PayKind, type PayStageRead, type PayValues, type SavedPayMethod } from "./pay-flow.js";
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_FAST } from "./prompt.js";
@@ -1891,6 +1891,8 @@ export class Agent {
   private holdBack(kind: WriteKind, why: string): void {
     this.shared.heldBack ??= { kind, site: siteOf(safeHost(this.page.url)), why, at: Date.now() };
   }
+  /** Where the last pay step's check ran (its site, page and total): the person's yes to it is recorded there. */
+  private payWhere: CheckWhere | null = null;
   /** Sites whose page that pays now (`paysHere`) a click in this run was made on: their wallet-link pages are the payment's. */
   private readonly payPagesSeen = new Set<string>();
   /** A give-up sent back (once each): the unchecked options, the person's choice, or keep going; "" to take it. */
@@ -4176,6 +4178,7 @@ export class Agent {
       // The total: the control's or a labelled one, else the one amount its own region shows (a cart's footer).
       const site = siteOf(safeHost(this.page.url));
       const where = { site, url: this.page.url, amount: facts.amount ?? onlyAmountIn(near) };
+      this.payWhere = where;
       result = carryChecked(result, this.shared.checked, where);
       this.shared.checked = checkedOnSite(result, this.shared.checked, where);
     }
@@ -4226,6 +4229,8 @@ export class Agent {
       return { outcome: err(`The person declined: ${note} Do not press it; go on with what they asked for, or report.`) };
     }
     this.precommitEvent({ kind: commit, phase: "before", verdict: pre.verdict, action: "asked", control: label, fields: pre.fields });
+    // Their yes to what this page showed stands for the page this press opens, as a match would (`approvedOnSite`).
+    if (commit === "pay" && this.payWhere && this.payWhere.url === this.page.url) this.shared.checked = approvedOnSite(pre, this.shared.checked, this.payWhere);
     return { asked: true, line: pre.line ?? "" };
   }
 
