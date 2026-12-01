@@ -875,3 +875,42 @@ describe("pageText for the open MCP's reads (20 Nov): lists and tables kept, mai
     expect(capped.text).toBe("- [First](/a)");
   });
 });
+
+describe("page text: a name the site cut short is read whole from the element's own attributes (2 Dec)", () => {
+  // A listing card: the heading's link shows the name cut, its title holds the whole one (a reader reported the cheapest
+  // item by half its name).
+  const card = (shown: string, attrs: Record<string, string>) => E("article", {}, [E("h3", {}, [I("a", { href: "/item/1", ...attrs }, [shown])], { role: "heading" }), E("p", {}, ["£10.69"])]);
+
+  it("a cut heading link, a cut plain link and the links list all give the whole name", () => {
+    const snap = S([card("A Long Book Title (Series ...", { title: "A Long Book Title (Series Name #3)" }), I("a", { href: "/item/2", title: "In a Dark, Dark Wood" }, ["In a Dark, Dark ..."])]);
+    const t = pageText(snap);
+    expect(t).toContain("# A Long Book Title (Series Name #3)");
+    expect(t).toContain("[In a Dark, Dark Wood](/item/2)");
+    expect(t).not.toContain("...");
+    expect(pageLinks(snap).text).toBe("- [A Long Book Title (Series Name #3)](/item/1)\n- [In a Dark, Dark Wood](/item/2)");
+  });
+
+  it("takes an aria-label or an image alt inside the link, a cut mid-word, and \"…\"", () => {
+    const t = pageText(S([
+      I("a", { href: "/a", "aria-label": "Wireless Earbuds with Charging Case, Black" }, ["Wireless Earbuds with Char…"]),
+      I("a", { href: "/b" }, [E("img", { alt: "Stainless Steel Water Bottle 1 Litre" }), E("span", {}, ["Stainless Steel Water Bot.."])]),
+    ]));
+    expect(t).toContain("[Wireless Earbuds with Charging Case, Black](/a)");
+    expect(t).toContain("[Stainless Steel Water Bottle 1 Litre](/b)");
+  });
+
+  it("leaves text as it is when it is not cut, when no attribute begins with the shown words, or the shown words are too few", () => {
+    const t = pageText(S([
+      card("Short Name", { title: "Short Name and a longer tooltip" }), // not cut: the shown text stands
+      I("a", { href: "/c", title: "Open the details page" }, ["Read more ..."]), // a tooltip that says something else
+      I("a", { href: "/d", title: "Another book entirely" }, ["A Long Book ..."]),
+      I("a", { href: "/e", title: "More results" }, ["Mo..."]), // three letters shown: too little to match on
+      E("p", {}, ["Loading ..."]),
+    ]));
+    expect(t).toContain("# Short Name\n");
+    expect(t).toContain("[Read more ...](/c)");
+    expect(t).toContain("[A Long Book ...](/d)");
+    expect(t).toContain("[Mo...](/e)");
+    expect(t).toContain("Loading ...");
+  });
+});

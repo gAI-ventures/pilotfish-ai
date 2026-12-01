@@ -786,6 +786,37 @@ export function clip(s: string, max: number): string {
   return [...s].slice(0, Math.max(0, max - 1)).join("") + "…";
 }
 
+/** The mark a site leaves where it cut a name short: "...", "..", "…". */
+const CUT_END = /\s*(?:\.{2,}|…)\s*$/;
+const CUT_SOURCES = ["title", "aria-label", "alt"] as const;
+const folded = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
+
+/**
+ * The whole name behind text a site cut short ("A Long Book Title (Series ..."): the title, aria-label or image alt of
+ * the element, or of something inside it, that begins with the shown words and goes on past them. A list that shortens
+ * its names keeps each whole one there, and page text printed only the shortened words (2 Dec: the cheapest item of a
+ * listing reported by half its name, the whole name in its link's title). Text that is not cut, or has no such
+ * attribute, comes back as it is; an attribute that does not begin with the shown words is never taken.
+ */
+export function uncut(n: SnapNode, shown: string): string {
+  const cut = CUT_END.exec(shown);
+  if (!cut) return shown;
+  const head = folded(shown.slice(0, cut.index));
+  if (head.length < 4) return shown;
+  const queue: SnapNode[] = [n];
+  for (let looked = 0; queue.length && looked < 12; looked++) {
+    const c = queue.shift()!;
+    for (const k of CUT_SOURCES) {
+      const v = c.attrs?.[k];
+      if (!v) continue;
+      const whole = folded(v);
+      if (whole.length > head.length && whole.startsWith(head)) return v.replace(/\s+/g, " ").trim();
+    }
+    queue.push(...c.children);
+  }
+  return shown;
+}
+
 /**
  * A link's target as page text shows it: a same-site address as its path, and the query only when the whole of it
  * is short. Result links carry long tracking queries (session ids, ranking tokens) that told the reader nothing and
@@ -910,12 +941,12 @@ export function pageText(snap: Snapshot, { maxChars = 60_000, structured = false
         out.push(c.text);
         chars += c.text.length + 1;
       } else if (c.role === "heading") {
-        const t = textOf(c, 300);
+        const t = uncut(c, textOf(c, 300));
         out.push(`\n# ${t}\n`);
         chars += t.length + 4;
       } else if (c.tag === "a" && c.attrs["href"]) {
         // Cut where it is cut, so a reader can tell: a card's link holds the item's whole name.
-        const t = clip(textOf(c, 241), 240);
+        const t = clip(uncut(c, textOf(c, 241)), 240);
         if (t) {
           const href = shownHref(c.attrs["href"], snap.url);
           out.push(`[${t}](${href})`);
@@ -1037,7 +1068,7 @@ export function pageLinks(snap: Snapshot, { maxChars = 60_000 } = {}): { text: s
       if (!c.visible && !c.boxless && !hasVisibleDescendant(c)) continue;
       if (c.tag === "a" && c.attrs["href"] && !c.attrs["href"].startsWith("javascript:")) {
         const href = shownHref(c.attrs["href"], snap.url);
-        const t = clip(textOf(c, 161), 160) || c.name || c.attrs["title"] || c.attrs["aria-label"] || "";
+        const t = clip(uncut(c, textOf(c, 161)), 160) || c.name || c.attrs["title"] || c.attrs["aria-label"] || "";
         if (t && !seen.has(href)) {
           seen.add(href);
           total++;
