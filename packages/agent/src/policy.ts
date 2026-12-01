@@ -489,7 +489,10 @@ const STEP_INTENT: Record<Exclude<WriteKind, "pay">, RegExp> = {
 /** Doing it with no stop to confirm, said outright: what moving money needs on top of asking for it. */
 const GO_AHEAD = /\b(go ahead|proceed|without (asking|confirming|checking with me)|(don'?t|do not|no need to) (ask|confirm|check with me))\b/i;
 /** A message that holds every final step back: ask first, only a draft or a look. */
-const HELD_ANY = /\b(ask|check with|confirm with) me (first|before)\b|\b(let|show) me (see|review|check)\b|\b(draft|preview)\b|\b(just|only) (find|search|look|check|compare|read|tell)\b/i;
+// Telling the run to stop holds every step back too: "stop here", "do nothing", "keep it stopped", "never mind", "leave it
+// for now", "no cart change", "not now", a bare "stop" (1 Dec, live: an outlet closed, the person picked "Stop here and do
+// nothing (no cart change)", and the end check called the run not done, sent it back, and the same question was asked again).
+const HELD_ANY = /\b(ask|check with|confirm with) me (first|before)\b|\b(let|show) me (see|review|check)\b|\b(draft|preview)\b|\b(just|only) (find|search|look|check|compare|read|tell)\b|\bstop here\b(?![:,]?\s+(?:at|in|on|before|after)\b)|\bdo nothing\b|\b(?:don'?t|do not) do anything\b|\bkeep (?:it|this|the run|things|everything) (?:stopped|paused|as it is)\b|\bnever ?mind\b|\bleave it (?:as it is|for now|alone)\b|\b(?:no|make no) (?:cart )?changes?\b|\bnot now\b|^\s*(?:answer:\s*)?stop\b(?![:,]?\s+(?:here\s+)?(?:at|in|on|before|after)\b)/im;
 /**
  * Chat shorthand spelled out before the person's words are read for a final step: "lmk at payment step" is "let me know
  * at payment step", "b4 paying" is "before paying", "w/o asking" is "without asking", "pmt" is "payment". 1 Dec, a real

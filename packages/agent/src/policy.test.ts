@@ -790,3 +790,15 @@ describe("email and message ask to send only as verbs (1 Dec)", () => {
     expect(approvedByWords("reply to the thread with the new date")).toEqual(["send"]);
   });
 });
+
+describe("telling the run to stop is the person's own stop (1 Dec)", () => {
+  it("holds every step back for stop here, do nothing, keep it stopped, never mind, not now, a bare stop", async () => {
+    const { heldKinds } = await import("./policy.js");
+    for (const t of ["Answer: Stop here and do nothing (no cart change)", "Answer: Keep the run stopped for now (no cart change)", "never mind", "not now", "stop", "leave it for now", "please don't do anything yet"]) {
+      expect(holdsBack(t), t).toBe(true);
+      expect(heldKinds(t), t).toContain("pay");
+    }
+    // Going on, picking another way, or leaving a choice to the run is no stop.
+    for (const t of ["Answer: Add the 500 g tub to the cart now and check out once the outlet reopens", "Answer: Look at the other outlets instead", "leave it to you", "order it with my saved card"]) expect(holdsBack(t), t).toBe(false);
+  });
+});
