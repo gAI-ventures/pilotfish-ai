@@ -170,10 +170,14 @@ pilotfish can work in the Chrome, Edge or Brave you already use, so sites open s
    `brave://…` in Brave) and turn remote debugging on. It stays on until you turn it off.
 2. Set `PILOTFISH_CONNECT` to the browser, for example
    `claude mcp add pilotfish -e PILOTFISH_CONNECT=brave -- npx -y @gaiventures/pilotfish-mcp`.
-3. Once per session (when your agent starts pilotfish), your browser asks whether to allow it: choose Allow. The
-   pop-up stays up until you answer it (for about 10 minutes): your agent tells you it is there, and carries on with
-   `browser_resume` once you have clicked Allow, with no new pop-up. Turning remote debugging on does not answer this
-   prompt, and pilotfish never answers it for you.
+3. Once per session (when your agent starts pilotfish), your browser may ask whether to allow it (Brave asks every
+   time): choose Allow, not Cancel. The pop-up stays up until you answer it (for about 10 minutes): your agent tells
+   you it is there, and carries on with `browser_resume` once you have clicked Allow, with no new pop-up. Turning remote
+   debugging on does not answer this prompt, and pilotfish never answers it for you.
+
+![Step 1: chrome://inspect/#remote-debugging with "Allow remote debugging for this browser instance" ticked](https://pilotfish.gai.ventures/shots/connect-switch.webp)
+
+![Step 3: the browser's "Allow remote debugging?" pop-up (Brave shown): click Allow](https://pilotfish.gai.ventures/shots/connect-allow.webp)
 
 If remote debugging is off, the first call returns these steps for your agent to tell you, and `browser_resume`
 carries on once it is on; a client that can ask you directly (elicitation) asks and waits in the same call. The server

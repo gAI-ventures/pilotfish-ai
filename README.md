@@ -98,6 +98,15 @@ or as a plugin, from this repository's plugin marketplace, inside Claude Code:
 Node 22 or later and Google Chrome (or Chromium) on the same computer. Setup per client:
 <https://pilotfish.gai.ventures/docs/open>.
 
+**In the browser you already use**, signed in as you are: turn remote debugging on at
+`chrome://inspect/#remote-debugging` (`edge://…`, `brave://…`; version 144 or later), add `-e PILOTFISH_CONNECT=brave`
+(or `chrome`, `edge`, `auto`) to the server, and click Allow if your browser asks when pilotfish connects (once per
+session). pilotfish works in a window of its own there and never takes your other tabs unless you ask.
+
+![Remote debugging on at chrome://inspect/#remote-debugging](https://pilotfish.gai.ventures/shots/connect-switch.webp)
+
+![The browser's "Allow remote debugging?" pop-up (Brave shown): click Allow](https://pilotfish.gai.ventures/shots/connect-allow.webp)
+
 ## SDKs
 
 TypeScript:
