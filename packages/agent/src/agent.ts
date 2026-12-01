@@ -1193,17 +1193,52 @@ function gateWords(text: string): string[] {
   return [...new Set((text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !PLACE_COMMON.has(w)))];
 }
 
+/** Every word of three letters or more of a place's name that tells it apart ("cowork one address" → cowork, one). */
+function nameTokens(place: string): string[] {
+  return [...new Set((place.toLowerCase().match(/[a-z0-9]{3,}/g) ?? []).filter((w) => !PLACE_COMMON.has(w)))];
+}
+/** Whether `text` holds every one of `tokens` as a word ("Cowork One" for cowork, one; never "Cowork Hill"). */
+function namesAll(text: string, tokens: readonly string[]): boolean {
+  const t = text.toLowerCase();
+  return tokens.length > 0 && tokens.every((w) => new RegExp(`\\b${w}\\b`).test(t));
+}
+
 /**
  * The words of a control the run picked that names the run's place (a saved address listed as "<name> <its address>"):
- * its other distinctive words, at most 8, [] when it does not name the place. 1 Dec, live: the saved address picked by
- * the person's name for it, the site's header read "Delivery to <its street and area>", without that name, and the
- * gate held two searches.
+ * its other distinctive words, at most 8, [] when it does not name the place by every word of its name. 1 Dec, live: the
+ * saved address picked by the person's name for it, the site's header read "Delivery to <its street and area>", without
+ * that name, and the gate held two searches. Every word, so "Cowork Hill" is no alias of "cowork one".
  */
 export function placeAlias(picked: string, place: string | undefined): string[] {
   const words = gateWords(place ?? "");
-  const said = picked.toLowerCase();
-  if (!words.length || !words.some((w) => new RegExp(`\\b${w}`).test(said))) return [];
+  if (!namesAll(picked, nameTokens(place ?? ""))) return [];
   return gateWords(picked).filter((w) => !words.includes(w)).slice(0, 8);
+}
+
+/**
+ * The words of the saved address a page lists under the run's place's name ("Cowork One" then "10th Floor, <area>, …"):
+ * the entry naming every word of the place's name, with the line after it when its own line is short; [] when no entry
+ * or more than one with different words does (1 Dec, live: the address was already the site's, so nothing was clicked,
+ * and the site's header showed its street and area only).
+ */
+export function aliasFromPage(text: string, place: string | undefined): string[] {
+  const tokens = nameTokens(place ?? "");
+  if (!tokens.length) return [];
+  const lines = text.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const found = new Map<string, string[]>();
+  for (let i = 0; i < lines.length; i++) {
+    if (!namesAll(lines[i]!, tokens) || lines[i]!.length > 200) continue;
+    const entry = lines[i]!.length >= 25 ? lines[i]! : `${lines[i]} ${lines[i + 1] ?? ""}`;
+    const alias = placeAlias(entry, place);
+    if (alias.length >= 2) found.set(alias.join(" "), alias);
+  }
+  return found.size === 1 ? [...found.values()][0]! : [];
+}
+
+/** Within the page's header (a `<header>` or role banner): where a site keeps its own location control. */
+function inBanner(n: SnapNode): boolean {
+  for (let p: SnapNode | null = n; p; p = p.parent) if (p.tag === "header" || p.role === "banner") return true;
+  return false;
 }
 
 /**
@@ -1218,10 +1253,18 @@ export function placeShown(snap: Snapshot | null | undefined, place: string | un
   const words = gateWords(place);
   if (!words.length) return false;
   const need = Math.min(2, alias.length);
-  for (const m of drawnText(snap).matchAll(DELIVERY_LINE)) {
-    const after = m[1]!.toLowerCase();
-    if (words.some((w) => new RegExp(`\\b${w}`).test(after))) return true;
-    if (need && alias.filter((w) => new RegExp(`\\b${w}`).test(after)).length >= need) return true;
+  const names = (s: string) => {
+    const t = s.toLowerCase();
+    return words.some((w) => new RegExp(`\\b${w}`).test(t)) || (need > 0 && alias.filter((w) => new RegExp(`\\b${w}`).test(t)).length >= need);
+  };
+  for (const m of drawnText(snap).matchAll(DELIVERY_LINE)) if (names(m[1]!)) return true;
+  // The site's own location control in its header, with no "Delivery to" words ("Other <street, area>", "<name> <street>"):
+  // a button or link there naming the place (1 Dec, live: a food-delivery site's header). A saved-address list is never
+  // in the header.
+  for (const n of snap.nodes) {
+    if (n.nodeType !== 1 || !n.visible || !n.name || n.name.length > 160) continue;
+    if (!(n.role === "button" || n.role === "link" || n.tag === "a" || n.tag === "button")) continue;
+    if (inBanner(n) && names(n.name)) return true;
   }
   return false;
 }
@@ -4226,10 +4269,15 @@ export class Agent {
         evidence: outcome.evidence,
       });
     }
-    // A saved address picked by the place's name: its own words show the place from now on (`placeAlias`).
-    if (!outcome.isError && (name === "click" || name === "choose") && targetNode?.name && !this.place.set && this.opts.placeFirst?.()) {
-      const alias = placeAlias(targetNode.name, this.opts.placeName?.());
-      if (alias.length) this.place.alias = alias;
+    // A saved address picked by the place's name, or listed under it on the page the action led to: its own words show
+    // the place from now on (`placeAlias`, `aliasFromPage`).
+    if (!outcome.isError && !this.place.set && this.opts.placeFirst?.()) {
+      const picked = (name === "click" || name === "choose") && targetNode?.name ? placeAlias(targetNode.name, this.opts.placeName?.()) : [];
+      if (picked.length) this.place.alias = picked;
+      else if (!this.place.alias?.length && this.lastSnapshot) {
+        const listed = aliasFromPage(drawnText(this.lastSnapshot), this.opts.placeName?.());
+        if (listed.length) this.place.alias = listed;
+      }
     }
     return outcome;
   }
@@ -4436,7 +4484,13 @@ export class Agent {
     if (!this.searches(name, input)) return null;
     // The page itself says it delivers to the run's place: set, noted or not (28 Nov: three runs of four were held after
     // the place was set, the model having said so rather than noted it; one redid the place and ran out of steps).
-    if (placeShown(this.turnSnapshot ?? this.lastSnapshot, this.opts.placeName?.(), this.place.alias)) {
+    const seen = this.turnSnapshot ?? this.lastSnapshot;
+    // The saved address the page lists under the place's name: its own words show the place too (`aliasFromPage`).
+    if (seen && !this.place.alias?.length) {
+      const alias = aliasFromPage(drawnText(seen), this.opts.placeName?.());
+      if (alias.length) this.place.alias = alias;
+    }
+    if (placeShown(seen, this.opts.placeName?.(), this.place.alias)) {
       this.place.set = true;
       return null;
     }
@@ -9308,8 +9362,19 @@ export class Agent {
   private async askPay(reason: string): Promise<ToolOutcome> {
     const host = safeHost(this.page.url);
     const label = "ask_user: pay";
-    // The person held the payment back in this run: nothing of it is handed to them again.
-    if (this.shared.heldBack?.kind === "pay") return ok(`Not asked: the person ${this.shared.heldBack.why}. Call done(success=false) saying the order is ready at ${siteOf(host)}'s payment step, with its total.`, `${label}: held back`);
+    // The person held the payment back in this run: nothing of it is handed to them again. When their own words asked to
+    // be told at the pay step (lmk, notify me, stop before paying), being asked there and choosing not to pay now is that
+    // stop, so the run is done (1 Dec, live: "lmk at payment step", "Don't pay yet" on the payment card, then this
+    // refusal read "held back"; the executor said the system refused the hand-off and the check called it not done).
+    if (this.shared.heldBack?.kind === "pay") {
+      const asked = heldKinds(this.opts.personWords ?? "").includes("pay");
+      return ok(
+        asked
+          ? `Not asked again: the person was asked at this pay step and chose not to pay now, which is the stop their task asked for. Call done(success=true): the order is ready at ${siteOf(host)}'s payment step; give its items, total and the way to pay the page shows, and say nothing was paid.`
+          : `Not asked again: the person was asked at this pay step and ${this.shared.heldBack.why}. Call done(success=false) saying the order is ready at ${siteOf(host)}'s payment step, with its total, and that they chose not to pay now.`,
+        `${label}: not asked again (the person already ${this.shared.heldBack.why})`,
+      );
+    }
     if (!this.opts.onIntervention) return err(`No person is available to complete the payment on ${host}. Call done(success=false) saying the order is waiting for their payment, and how to pay (the method the page shows).`);
     const staged = await this.payStageCheck(true).catch(() => null);
     if (staged) return await this.withEvidence(async () => undefined, label, () => staged, { settle: false });

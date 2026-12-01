@@ -66,6 +66,16 @@ describe.skipIf(!E2E)("a by-place site's first search waits for its place", () =
       // A shop whose header draws "Delivery to" and the address apart, with the saved addresses listed under it, each
       // with its own "Deliver here".
       const u = new URL(q.url ?? "/", "http://x");
+      // An account page listing the saved addresses by name, and a home page whose header shows the site's address in a
+      // control of its own, with no "Delivery to" words.
+      if (u.pathname === "/account")
+        return void res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Quick Shop · Account</title></head><body><h1>Your saved addresses</h1>
+<div><b>Home</b><p>12 Lake View Rd, Indiranagar</p></div><div><b>Cowork One</b><p>10th Floor, Amberpet, Sahakarnagar, Bengaluru</p></div><div><b>Cowork Hill</b><p>2nd Floor, Hill Rd, Hebbal</p></div></body></html>`);
+      if (u.pathname === "/home3")
+        return void res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Quick Shop</title></head><body>
+<header><a href="/">Quick Shop</a> <button>Other ${u.searchParams.get("where") ?? ""}</button>
+<input id="q" type="search" aria-label="Search for products" placeholder="Search for products"></header>
+<p id="out"></p><script>document.getElementById('q').addEventListener('change', (e) => { document.getElementById('out').textContent = 'Results for ' + e.target.value; });</script></body></html>`);
       // Saved addresses listed by their names; the one picked is drawn in the header by its address alone.
       if (u.pathname === "/saved")
         return void res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Quick Shop</title></head><body>
@@ -168,6 +178,28 @@ document.getElementById('q').addEventListener('change', (e) => { document.getEle
     expect(picked.out).toBe("Results for diet cola to 4th floor, Hill Rd, Hebbal, Bengaluru");
     // Another saved address picked: its words are no alias of the run's place, held back as before.
     expect((await pickThenSearch(/Home/)).held).toBe(true);
+  }, 90_000);
+
+  it("the site's own address control in its header, after a page listing the saved address under the place's name (1 Dec)", async () => {
+    const viaAccount = async (where: string) => {
+      const p = await browser.newPage();
+      const home = `${origin}/home3?where=${encodeURIComponent(where)}`;
+      await p.navigate(home);
+      // As live: the run opens the account's saved addresses, then goes back to the home page and searches.
+      const { client, seen } = scripted([
+        () => [{ name: "navigate", input: { url: `${origin}/account` } }],
+        () => [{ name: "navigate", input: { url: home } }],
+        (s) => [{ name: "type", input: { ref: ref(s, /Search for products/), text: "diet cola", submit: true } }],
+        () => [{ name: "done", input: { success: true, result: "ok" } }],
+      ]);
+      await new Agent(p, { client, model: "fake", policy: { check: () => ({ kind: "allow" as const }) }, contextEditing: false, fastSettle: true, enableNotes: true, placeFirst: () => true, placeName: () => "cowork one address" }).run("add diet cola to my cart");
+      await p.close();
+      return /Not yet: this site works by place/.test(seen[3] ?? "");
+    };
+    // The header shows the saved address's street and area: set (before, held back).
+    expect(await viaAccount("10th Floor, Amberpet, Sahakarnagar, Bengaluru")).toBe(false);
+    // The header shows another place: held back.
+    expect(await viaAccount("2nd Floor, Hill Rd, Hebbal")).toBe(true);
   }, 90_000);
 
   it("held twice at most: a site whose place cannot be set never blocks the run", async () => {
