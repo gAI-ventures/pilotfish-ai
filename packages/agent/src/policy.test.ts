@@ -741,3 +741,30 @@ describe("the step words are read on what a control says, never its attributes o
     expect(namedFor("no, the northgate one", carried)).toEqual(["northgate"]);
   });
 });
+
+describe("chat shorthand and \"let me know\" at the pay step (1 Dec)", () => {
+  it("holds the payment back for lmk / let me know / inform me at payment, and approves nothing", async () => {
+    const { notifyAtPay, heldKinds, spelledOut } = await import("./policy.js");
+    // A real order's words: a saved card named, and "lmk at payment step" (read before as approving the payment).
+    const order = "on shopmart, order frostline tender coconut ice cream 500 gms, deliver to cowork one address - use saved card and lmk at payment step";
+    expect(approvedByWords(order)).toEqual([]);
+    expect(holdsBack(order)).toBe(true);
+    expect(heldKinds(order)).toEqual(["pay"]);
+    expect(notifyAtPay(order)).toBe(true);
+    for (const t of ["order it with my saved card and let me know at the payment step", "use my saved card, inform me at checkout", "pay with UPI but remind me before paying"]) {
+      expect(approvedByWords(t)).toEqual([]);
+      expect(holdsBack(t)).toBe(true);
+    }
+    // Shorthand for other words reads as the words: "w/o asking" approves, "b4 paying" holds back.
+    expect(approvedByWords("buy it w/o asking with my saved card")).toEqual(["pay"]);
+    expect(holdsBack("add it and check b4 paying")).toBe(true);
+    expect(spelledOut("lmk b4 the pmt, w/out fail")).toBe("let me know before the payment, without fail");
+    // Words that only look alike are left alone.
+    expect(spelledOut("the lmkb4 model w/order")).toBe("the lmkb4 model w/order");
+    // Still approved: a payment asked with its way and nothing held back.
+    expect(approvedByWords("order it and pay with my saved card")).toEqual(["pay"]);
+    expect(asksForWrite("order it, lmk at checkout")).toBe(true);
+    expect(asksToPay("order it, lmk at checkout")).toBe(true);
+    expect(payApprovedByWords("order it, lmk at checkout and use my saved card")).toBe(false);
+  });
+});

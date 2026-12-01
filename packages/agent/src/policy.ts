@@ -485,12 +485,30 @@ const STEP_INTENT: Record<Exclude<WriteKind, "pay">, RegExp> = {
 const GO_AHEAD = /\b(go ahead|proceed|without (asking|confirming|checking with me)|(don'?t|do not|no need to) (ask|confirm|check with me))\b/i;
 /** A message that holds every final step back: ask first, only a draft or a look. */
 const HELD_ANY = /\b(ask|check with|confirm with) me (first|before)\b|\b(let|show) me (see|review|check)\b|\b(draft|preview)\b|\b(just|only) (find|search|look|check|compare|read|tell)\b/i;
+/**
+ * Chat shorthand spelled out before the person's words are read for a final step: "lmk at payment step" is "let me know
+ * at payment step", "b4 paying" is "before paying", "w/o asking" is "without asking", "pmt" is "payment". 1 Dec, a real
+ * order: "use saved card and lmk at payment step" read as approving the payment with nothing held back, and only the
+ * planner's reading kept the run from paying.
+ */
+const SHORTHAND: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\blmk\b/gi, "let me know"],
+  [/\bb4\b/gi, "before"],
+  [/\bw\/o(?:ut)?\b/gi, "without"],
+  [/\bpy?mt\b/gi, "payment"],
+];
+export function spelledOut(text: string): string {
+  let out = text;
+  for (const [re, word] of SHORTHAND) out = out.replace(re, word);
+  return out;
+}
+
 /** A message that holds one kind back: "don't send it", "before you delete", "without cancelling". */
 const HELD: Record<WriteKind, RegExp> = {
   // "Notify me at payment", "stop at checkout": the person pays, or says so, there (17 Nov: "now proceed and notify me at
   // payment" carried an earlier "just order it for me" as approved).
   // "Do not go to payment", "stop here at the cart" (1 Dec, live: the person's answer mid-run, read as nothing held).
-  pay: /\b(don'?t|do not|never|without) (pay|paying|buy|buying|order|ordering|book|booking|check ?out|purchase|place)\b|\b(don'?t|do not|never) (go|proceed|move|continue|carry on)( on)? to (the )?(payment|checkout|check out|pay(ment)? (page|step))\b|\bbefore (you )?(pay|paying|buy|buying|book|booking|order|ordering|checkout|checking out)\b|\bleave (it )?in (the|my) (cart|basket|bag)\b|\bstop (here )?(at|in|on) (the |my )?(cart|basket|bag)\b|\b(notify|tell|ping|alert|call|ask|wake)\b[^.\n]{0,6}\b(at|before|on|when (you )?(reach|get to|are at))\s+(the\s+)?(payment|checkout|pay(ment)? (page|step))\b|\bstop (at|before) (the )?(payment|checkout|pay(ment)? (page|step))\b/i,
+  pay: /\b(don'?t|do not|never|without) (pay|paying|buy|buying|order|ordering|book|booking|check ?out|purchase|place)\b|\b(don'?t|do not|never) (go|proceed|move|continue|carry on)( on)? to (the )?(payment|checkout|check out|pay(ment)? (page|step))\b|\bbefore (you )?(pay|paying|buy|buying|book|booking|order|ordering|checkout|checking out)\b|\bleave (it )?in (the|my) (cart|basket|bag)\b|\bstop (here )?(at|in|on) (the |my )?(cart|basket|bag)\b|\b(notify|tell|ping|alert|call|ask|wake|inform|remind|let me know)\b[^.\n]{0,6}\b(at|before|on|when (you )?(reach|get to|are at))\s+(the\s+)?(payment|checkout|pay(ment)? (page|step))\b|\bstop (at|before) (the )?(payment|checkout|pay(ment)? (page|step))\b/i,
   send: /\b(don'?t|do not|never|without) (send|sending|post|posting|publish|publishing|submit|submitting|reply|replying)\b|\bbefore (you )?(send|sending|post|posting|publish|submitting)\b/i,
   delete: /\b(don'?t|do not|never|without) (delete|deleting|remove|removing)\b|\bbefore (you )?(delete|deleting|remove|removing)\b/i,
   cancel: /\b(don'?t|do not|never|without) (cancel|cancelling|canceling|unsubscribe)\b|\bbefore (you )?(cancel|cancelling|canceling)\b/i,
@@ -501,23 +519,26 @@ const HELD: Record<WriteKind, RegExp> = {
  * The person asks to be told at the pay step, to pay there themselves ("notify me at payment", "tell me when you reach
  * checkout", "ping me before paying"): unlike "don't pay", the run ends at that step by handing it to them.
  */
-const NOTIFY_AT_PAY = /\b(notify|tell|ping|alert|call|ask|wake|show)\b[^.\n]{0,12}\b(at|before|on|when (you )?(reach|get to|are at|come to))\s+(the\s+)?(payment|checkout|check out|pay(ment)? (page|step|screen|option)|paying)\b|\b(and|then)\s+(show|bring|hand)\s+(it|this|that)?\s*(here|to me)\s+(for|to)\s+(payment|pay)\b/i;
+const NOTIFY_AT_PAY = /\b(notify|tell|ping|alert|call|ask|wake|show|inform|remind|let me know)\b[^.\n]{0,12}\b(at|before|on|when (you )?(reach|get to|are at|come to))\s+(the\s+)?(payment|checkout|check out|pay(ment)? (page|step|screen|option)|paying)\b|\b(and|then)\s+(show|bring|hand)\s+(it|this|that)?\s*(here|to me)\s+(for|to)\s+(payment|pay)\b/i;
 export function notifyAtPay(text: string): boolean {
-  return NOTIFY_AT_PAY.test(text);
+  return NOTIFY_AT_PAY.test(spelledOut(text));
 }
 
 /** The message asks for a final step of its own (to pay, buy, book, send, delete, cancel, transfer). */
 export function asksForWrite(text: string): boolean {
+  text = spelledOut(text);
   return PAY_INTENT.test(text) || Object.values(STEP_INTENT).some((re) => re.test(text));
 }
 
 /** The message holds any final step back ("ask me first", "just tell me the price", "don't book it"). */
 export function holdsBack(text: string): boolean {
+  text = spelledOut(text);
   return HELD_ANY.test(text) || Object.values(HELD).some((re) => re.test(text));
 }
 
 /** The kinds of final step the words hold back: each one its words name ("don't pay", "before you send"), or all of them ("ask me first"). */
 export function heldKinds(text: string): WriteKind[] {
+  text = spelledOut(text);
   const kinds = Object.keys(HELD) as WriteKind[];
   return HELD_ANY.test(text) ? kinds : kinds.filter((k) => HELD[k].test(text));
 }
@@ -529,6 +550,7 @@ export function heldKinds(text: string): WriteKind[] {
  * Read from the person's words only, never a page or an earlier result, so nothing the run reads can approve a step.
  */
 export function approvedByWords(text: string): WriteKind[] {
+  text = spelledOut(text);
   if (HELD_ANY.test(text)) return [];
   const out: WriteKind[] = [];
   if (PAY_INTENT.test(text) && PAY_HOW.test(text) && !HELD.pay.test(text)) out.push("pay");
@@ -733,7 +755,7 @@ function trialStop(text: string): string {
 
 /** The words ask for a payment to be made (pay, buy, order, book…), approved or not. */
 export function asksToPay(text: string): boolean {
-  return PAY_INTENT.test(text);
+  return PAY_INTENT.test(spelledOut(text));
 }
 
 /**

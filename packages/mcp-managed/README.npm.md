@@ -438,7 +438,9 @@ already return matching JSON, and one more when that JSON does not fit.
 
 A call returns within 120 s (50 s for a client that takes no progress updates) with `Still running after 120 s; the job
 carries on` and the plan so far (`Progress: 1 of 3 done`, then each item marked `[x]` done, `[~]` found and being checked,
-`[ ]` open), and your agent waits again with `get_job`. Progress notifications say the same in one line
+`[ ]` open), and your agent waits again with `get_job`. Replies also say what pilotfish saw of sign-ins:
+`Signed in (seen by pilotfish): <site>` once a site took the sign-in, and `Sign-in not finished: <site>` for one it
+asked the person for that has not gone through, so your agent never guesses from the job's status. Progress notifications say the same in one line
 (`running · 1 of 3 done · now: <item>`). A tool call that is cancelled or times out leaves the job running
 too: `get_job` (or `list_jobs`, for its id) gets it, and only `cancel_job` stops it.
 

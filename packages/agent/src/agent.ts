@@ -516,6 +516,12 @@ export interface AgentOptions {
    */
   placeName?: () => string | undefined;
   /**
+   * Where `placeName` came from, as the start-context step read it: the person's words ("task", "session"), their
+   * setting ("setting"), or "none" (read when asked; undefined when the step did not run). An order whose place is not
+   * from their words asks for the delivery address after signing in (`ADDRESS_ASK` in orchestrator.ts).
+   */
+  placeFrom?: () => string | undefined;
+  /**
    * How a site was seen to sign in on earlier runs (the server's site notes: a phone number and a texted code, an email
    * and a code, a password), for a sign-in page whose ways cannot be read now.
    */
@@ -1145,6 +1151,11 @@ export function drawnText(snap: Snapshot): string {
     for (const o of n.options ?? []) if (o.selected) out.push(o.label);
   }
   return out.join("\n");
+}
+
+/** The system saw these sites take a sign-in: said once in each executor conversation (`signedInSaid`). */
+export function signedInNote(sites: readonly string[]): string {
+  return `SIGNED IN (seen by the system): ${sites.join(", ")}. The site took the sign-in: do not sign in there again unless a page asks for it, and say so in your answer when it matters.`;
 }
 
 /**
@@ -1858,6 +1869,8 @@ export class Agent {
   private regrounded: string[] = [];
   /** actionReceipts: read the acted field back after the action settled (type, select). */
   private pendingReceipt: (() => Promise<string[]>) | null = null;
+  /** The sites this conversation has been told the system saw signed in (`SIGNED IN` note, once each). */
+  private signedInSaid = new Set<string>();
   /** actionReceipts: this act's facts. */
   private actFacts: ActFacts | null = null;
   /** The tab an action opened (set in evidenceOf), for its facts. */
@@ -2719,6 +2732,14 @@ export class Agent {
       if (repeated) this.fire("repeated_failure");
       const nudge = [looped, repeated].filter((n): n is string => !!n).join(" ") || null;
       let directive = nudge ?? "";
+      // A sign-in the system saw finish is said once in every conversation, so a stronger model taking over, a turn whose
+      // earlier views were cleared, and the answer do not doubt it (1 Dec, a run through the managed MCP: the site signed
+      // in at 139 s; after a model switch the answer said it did not know whether the sign-in had finished).
+      const signedNow = [...this.shared.signedIn].filter((s) => !this.signedInSaid.has(s));
+      if (signedNow.length) {
+        for (const s of signedNow) this.signedInSaid.add(s);
+        directive = [directive, signedInNote(signedNow)].filter(Boolean).join("\n\n");
+      }
       // Stalls hand the same conversation to a stronger model (once per kind of stall). The budget
       // is the run's, not a capped leg's: a 4-step check-up leg is past 60% of its cap after two
       // steps, and climbed to a stronger model in most budget stalls when it counted its own. A capped leg
@@ -4386,7 +4407,7 @@ export class Agent {
     return (
       "Not yet: this site works by place, and its delivery address or location is not set for this run. Set it first, then search: " +
       "the place the task or the earlier turns of the session name comes first (once signed in, the site's saved address that matches it; else set as the site's location); " +
-      "with none named, the saved address matching WHERE THE PERSON IS, else the only one saved, else (signed out) the site's location set to WHERE THE PERSON IS; with none of these, or several that fit equally, call ask_user for the address or area. " +
+      "with none named, the saved address matching WHERE THE PERSON IS, else the only one saved, else (signed out) the site's location set to WHERE THE PERSON IS; with none of these, or several that fit equally, call ask_user for it, with the saved addresses as its options and Other for a new address in full. " +
       "Never keep a place the site picked by itself, and never press \"Detect my location\". Read it back on the page, call note with \"Place: <the address as the page shows it>\", then search."
     );
   }
