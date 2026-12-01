@@ -66,6 +66,18 @@ describe.skipIf(!E2E)("a by-place site's first search waits for its place", () =
       // A shop whose header draws "Delivery to" and the address apart, with the saved addresses listed under it, each
       // with its own "Deliver here".
       const u = new URL(q.url ?? "/", "http://x");
+      // Saved addresses listed by their names; the one picked is drawn in the header by its address alone.
+      if (u.pathname === "/saved")
+        return void res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Quick Shop</title></head><body>
+<header><b>12 mins</b> <span>Delivery to</span> <span id="where">Select an address</span>
+<input id="q" type="search" aria-label="Search for products" placeholder="Search for products"></header>
+<section><h2>Your saved addresses</h2>
+<button class="addr">Home 12 Lake View Rd, Indiranagar</button>
+<button class="addr">Cowork One 4th floor, Hill Rd, Hebbal</button></section>
+<p id="out"></p><script>
+document.querySelectorAll('.addr').forEach((b) => b.addEventListener('click', () => { document.getElementById('where').textContent = b.textContent.replace(/^(Home|Cowork One) /, '') + ', Bengaluru'; }));
+document.getElementById('q').addEventListener('change', (e) => { document.getElementById('out').textContent = 'Results for ' + e.target.value + ' to ' + document.getElementById('where').textContent; });
+</script></body></html>`);
       if (u.pathname === "/drawn")
         return void res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Quick Shop</title></head><body>
 <header><b>10 mins</b> <span>Delivery to</span> <span>${u.searchParams.get("where") ?? ""}</span>
@@ -133,6 +145,29 @@ describe.skipIf(!E2E)("a by-place site's first search waits for its place", () =
     expect(await searchOnce("asha residency co-living pg, nagavara")).toBe(true);
     // A place of common words only ("Home"): not told from others, held back.
     expect(await searchOnce("home, 22 main road", "Home")).toBe(true);
+  }, 90_000);
+
+  it("a saved address picked by the place's name, drawn in the header by its address alone, has the place set (1 Dec)", async () => {
+    const pickThenSearch = async (pick: RegExp) => {
+      const p = await browser.newPage();
+      await p.navigate(`${origin}/saved`);
+      const button = (s: string) => new RegExp(String.raw`\[((?:f\d+)?e\d+)\]<button[^>]*>${pick.source}`).exec(s)?.[1] ?? "e999";
+      const { client, seen } = scripted([
+        (s) => [{ name: "click", input: { ref: button(s) } }],
+        (_s, all) => [{ name: "type", input: { ref: ref(all, /Search for products/), text: "diet cola", submit: true } }],
+        () => [{ name: "done", input: { success: true, result: "ok" } }],
+      ]);
+      await new Agent(p, { client, model: "fake", policy: { check: () => ({ kind: "allow" as const }) }, contextEditing: false, fastSettle: true, enableNotes: true, placeFirst: () => true, placeName: () => "cowork one" }).run("add diet cola to my cart");
+      const out = await p.main.evaluate<string>("document.getElementById('out').textContent");
+      await p.close();
+      return { held: /Not yet: this site works by place/.test(seen[2] ?? ""), out };
+    };
+    // The run's place picked by its name: the header's "4th floor, Hill Rd, Hebbal" shows it (before, held back).
+    const picked = await pickThenSearch(/Cowork One/);
+    expect(picked.held).toBe(false);
+    expect(picked.out).toBe("Results for diet cola to 4th floor, Hill Rd, Hebbal, Bengaluru");
+    // Another saved address picked: its words are no alias of the run's place, held back as before.
+    expect((await pickThenSearch(/Home/)).held).toBe(true);
   }, 90_000);
 
   it("held twice at most: a site whose place cannot be set never blocks the run", async () => {

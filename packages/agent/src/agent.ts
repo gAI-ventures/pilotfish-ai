@@ -527,7 +527,7 @@ export interface AgentOptions {
    */
   knownSignIn?: (site: string) => Promise<"phone_code" | "email_code" | "password" | undefined>;
   /** Where the place's state is kept: one object for a run's executors, so a place set by one leg holds for the next. */
-  placeState?: { set: boolean; held: number };
+  placeState?: PlaceState;
   /** What a run's executors share about the person and its sign-ins (`RunShared`): one object, so a later leg knows. */
   runShared?: RunShared;
   /**
@@ -1177,18 +1177,51 @@ const PLACE_COMMON = new Set("home work office address flat house road street la
 // What follows is the rest of its line, or the next element's line when "Delivery to" and the address are drawn apart;
 // never further (a saved-address list under the header named the run's place while the site delivered elsewhere).
 const DELIVERY_LINE = /\b(?:deliver(?:y|ing)?\s+(?:to|at)|delivering\s+to|delivery\s+(?:address|location)|deliver\s+to)\s*[:\-–]?\s*([^\n]{0,120})/gi;
+/** The run's place as the site's place gate keeps it (`placeGate`), shared by a run's executors (`placeState`). */
+export interface PlaceState {
+  set: boolean;
+  held: number;
+  /**
+   * The words of a saved address the run picked by the place's name (`placeAlias`): the page then shows that address's
+   * own text, not its name, so a delivery line with them shows the place too.
+   */
+  alias?: string[];
+}
+
+/** A place's distinctive words: four letters or more, none of `PLACE_COMMON`. */
+function gateWords(text: string): string[] {
+  return [...new Set((text.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !PLACE_COMMON.has(w)))];
+}
+
+/**
+ * The words of a control the run picked that names the run's place (a saved address listed as "<name> <its address>"):
+ * its other distinctive words, at most 8, [] when it does not name the place. 1 Dec, live: the saved address picked by
+ * the person's name for it, the site's header read "Delivery to <its street and area>", without that name, and the
+ * gate held two searches.
+ */
+export function placeAlias(picked: string, place: string | undefined): string[] {
+  const words = gateWords(place ?? "");
+  const said = picked.toLowerCase();
+  if (!words.length || !words.some((w) => new RegExp(`\\b${w}`).test(said))) return [];
+  return gateWords(picked).filter((w) => !words.includes(w)).slice(0, 8);
+}
+
 /**
  * Whether the page's drawn text shows a delivery line naming `place` (a distinctive word of it, four letters or more,
  * after "Delivery to"/"Delivering to"): the site is set to the run's place. Never a saved-address list with "Deliver
- * here" after each entry (the name comes before the words), nor a place with no distinctive word ("Home", "PG").
+ * here" after each entry (the name comes before the words), nor a place with no distinctive word ("Home", "PG"). With
+ * `alias` (`placeAlias`: the address the run picked by the place's name), a delivery line with two of its words (one,
+ * when it has only one) shows the place too.
  */
-export function placeShown(snap: Snapshot | null | undefined, place: string | undefined): boolean {
+export function placeShown(snap: Snapshot | null | undefined, place: string | undefined, alias: readonly string[] = []): boolean {
   if (!snap || !place) return false;
-  const words = (place.toLowerCase().match(/[a-z]{4,}/g) ?? []).filter((w) => !PLACE_COMMON.has(w));
+  const words = gateWords(place);
   if (!words.length) return false;
+  const need = Math.min(2, alias.length);
   for (const m of drawnText(snap).matchAll(DELIVERY_LINE)) {
     const after = m[1]!.toLowerCase();
     if (words.some((w) => new RegExp(`\\b${w}`).test(after))) return true;
+    if (need && alias.filter((w) => new RegExp(`\\b${w}`).test(after)).length >= need) return true;
   }
   return false;
 }
@@ -1808,7 +1841,7 @@ export class Agent {
    * The site's delivery address or location was set and read back in this run (a note of it, or a page tool that set it),
    * and how often a search was held back for it (`placeGate`: twice at most). Shared by a run's executors (`placeState`).
    */
-  private readonly place: { set: boolean; held: number };
+  private readonly place: PlaceState;
   /** The sites signed in and the person's last answer in this run, shared by its executors (`runShared`). */
   private readonly shared: RunShared;
   /** Why the last code `fillCode` typed was not submitted (the page's field or boxes did not hold it whole), else null. */
@@ -4193,6 +4226,11 @@ export class Agent {
         evidence: outcome.evidence,
       });
     }
+    // A saved address picked by the place's name: its own words show the place from now on (`placeAlias`).
+    if (!outcome.isError && (name === "click" || name === "choose") && targetNode?.name && !this.place.set && this.opts.placeFirst?.()) {
+      const alias = placeAlias(targetNode.name, this.opts.placeName?.());
+      if (alias.length) this.place.alias = alias;
+    }
     return outcome;
   }
 
@@ -4398,7 +4436,7 @@ export class Agent {
     if (!this.searches(name, input)) return null;
     // The page itself says it delivers to the run's place: set, noted or not (28 Nov: three runs of four were held after
     // the place was set, the model having said so rather than noted it; one redid the place and ran out of steps).
-    if (placeShown(this.turnSnapshot ?? this.lastSnapshot, this.opts.placeName?.())) {
+    if (placeShown(this.turnSnapshot ?? this.lastSnapshot, this.opts.placeName?.(), this.place.alias)) {
       this.place.set = true;
       return null;
     }
