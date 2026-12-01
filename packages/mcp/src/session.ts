@@ -57,6 +57,9 @@ export const ATTACH_WAIT_MS = 90_000;
 /** After this long with the connection still waiting, the person is told to click Allow in the browser's pop-up. */
 export const ALLOW_NOTICE_MS = 1_500;
 
+/** How long browser_close waits, in the person's browser, for pilotfish's closed tabs to be gone before it replies. */
+const CLOSE_WAIT_MS = 3_000;
+
 /** How long a person who said they turned remote debugging on (elicitation) is waited for before the steps are given back. */
 export const SETUP_WAIT_MS = 180_000;
 
@@ -613,6 +616,15 @@ export class BrowserSession {
         this.adopted.clear();
         this.personIds.clear();
         await Promise.all(open.map((p) => (lent.has(p.targetId) ? browser.release(p) : p.close()).catch(() => undefined)));
+        // Chrome answers a close before the tab is gone (a moment later on a loaded machine): the reply says closed
+        // once they are, within CLOSE_WAIT_MS.
+        const closing = new Set(open.filter((p) => !lent.has(p.targetId)).map((p) => p.targetId));
+        for (const until = Date.now() + CLOSE_WAIT_MS; closing.size && Date.now() < until; await sleep(100)) {
+          const left = await browser.root.send("Target.getTargets").catch(() => null);
+          if (!left) break;
+          const ids = new Set(left.targetInfos.map((t) => t.targetId));
+          for (const id of [...closing]) if (!ids.has(id)) closing.delete(id);
+        }
         return true;
       }
       this.reset();

@@ -145,11 +145,21 @@ describe.skipIf(!E2E)("open MCP attached to the person's own browser", () => {
   });
 
   it("sizes clicks and screenshots to the window as it is, not a launch size", async () => {
-    const shot = textOf(await call("browser_screenshot"));
-    const m = /Viewport (\d+)x(\d+) CSS px/.exec(shot);
-    expect(m, shot).not.toBeNull();
-    const q = textOf(await call("browser_query", { expression: "[document.documentElement.clientWidth, document.documentElement.clientHeight]" }));
-    expect(q).toContain(`[${m![1]},${m![2]}]`);
+    // Two reads (the screenshot's line, then the page's own): read again while the window was still settling (a tab
+    // switch in it, as the previous test's late tab makes), up to three times.
+    let seen = "";
+    for (let i = 0; i < 3; i++) {
+      const shot = textOf(await call("browser_screenshot"));
+      const m = /Viewport (\d+)x(\d+) CSS px/.exec(shot);
+      expect(m, shot).not.toBeNull();
+      const q = textOf(await call("browser_query", { expression: "[document.documentElement.clientWidth, document.documentElement.clientHeight]" }));
+      seen = `${m![0]} / ${q}`;
+      if (q.includes(`[${m![1]},${m![2]}]`)) break;
+      await sleep(500);
+    }
+    expect(seen).toMatch(/^Viewport (\d+)x(\d+) CSS px \/ \[\1,\2\]/);
+    // Not the launch default a browser of pilotfish's own would have (the person's window is 1000x700 here).
+    expect(seen).not.toMatch(/^Viewport 1280x800/);
   });
 
   it("lists the person's own tabs and works in one only when switched to it", async () => {
@@ -209,9 +219,11 @@ describe.skipIf(!E2E)("open MCP attached to the person's own browser", () => {
     const before = textOf(await call("browser_tabs"));
     const closed = await call("browser_close");
     expect(textOf(closed)).toBe("Closed pilotfish's tabs; your browser stays open with the user's own tabs, still connected. The next call opens a new pilotfish window there.");
+    // Pilotfish's own tabs are gone (browser_close waits for that; a loaded runner may take a moment more), every tab of
+    // the person's stays, the one it worked in too, and nothing is attached.
+    await until(async () => (await pages()).every((t) => !t.url.endsWith("/opener") && !t.url.endsWith("/account?popup") && !t.attached));
     const left = await pages();
     const urls = left.map((t) => t.url);
-    // Pilotfish's own tabs are gone; every tab of the person's stays, the one it worked in too; nothing is attached.
     expect(urls).not.toContain(`${origin}/opener`);
     expect(urls, before).not.toContain(`${origin}/account?popup`);
     expect(urls).toEqual(expect.arrayContaining([`${origin}/inbox?folder=private-notes#mail`, `${origin}/login`, `${origin}/ping?later`, `${origin}/ping?private-window`]));
