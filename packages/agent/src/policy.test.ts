@@ -768,3 +768,25 @@ describe("chat shorthand and \"let me know\" at the pay step (1 Dec)", () => {
     expect(payApprovedByWords("order it, lmk at checkout and use my saved card")).toBe(false);
   });
 });
+
+describe("a saved address is no way to pay (1 Dec)", () => {
+  it("reads saved, default or existing before or after an address as where it goes, never how it is paid", () => {
+    expect(approvedByWords("check whether it is available to order right now; use my signed-in accounts and the default saved delivery address on each site")).toEqual([]);
+    expect(approvedByWords("on the quick app there is an address saved as Hill Office. Please order 2 colas and then just order it for me")).toEqual([]);
+    expect(approvedByWords("order milk to my saved home address")).toEqual([]);
+    // A saved card, UPI or payment method still is.
+    expect(approvedByWords("order it and pay with my saved card")).toEqual(["pay"]);
+    expect(approvedByWords("order milk to my saved address and pay with the default card")).toEqual(["pay"]);
+    expect(approvedByWords("buy it with my existing payment method")).toEqual(["pay"]);
+  });
+});
+
+describe("email and message ask to send only as verbs (1 Dec)", () => {
+  it("never reads contact details as a send", () => {
+    expect(approvedByWords("book the flight; use the account holder's phone number and email from the saved profile as contact details")).not.toContain("send");
+    expect(asksForWrite("fill the form with my email and phone")).toBe(false);
+    expect(approvedByWords("email the invoice to ada@example.com")).toEqual(["send"]);
+    expect(approvedByWords("message her that I am late")).toEqual(["send"]);
+    expect(approvedByWords("reply to the thread with the new date")).toEqual(["send"]);
+  });
+});

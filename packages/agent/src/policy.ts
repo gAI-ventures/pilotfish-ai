@@ -473,10 +473,15 @@ export class DefaultPolicy implements ActionPolicy {
 // "use the coupon and make the payment dont ask" each stopped at a confirm, the word "payment" not read as paying).
 const PAY_INTENT = /\b(pay|paying|purchase|buy|order|check ?out|book|reserve|subscribe|renew|recharge|top[- ]?up|place (the|my|an?) order)\b|\b(make|complete|finish|do)\s*(the|my|a|this)?\s*([a-z]+ )?payment\b/i;
 /** Words saying how, or that it is to be done without asking: a saved method, a wallet, credits, a coupon, "go ahead". */
-const PAY_HOW = /\b(saved|stored|default|existing|on file|wallet|balance|credits?|points|miles|coupons?|vouchers?|promo code|gift ?cards?|upi|cash on delivery|cod|net ?banking|go ahead|proceed|without (asking|confirming|checking with me)|(don'?t|do not|no need to) (ask|confirm|check with me)|complete (the|my) (payment|purchase|order|booking)|confirm (the|my) (booking|order|payment|purchase)|make the payment|finish (the|my) (payment|purchase|order|booking))\b/i;
+// A saved, default or existing address or location ("my default saved delivery address", "an address saved as Home") is
+// where it goes, never how it is paid (1 Dec: a lookup's "available to order right now … the default saved delivery
+// address" read as approving a payment).
+const PAY_HOW = /\b((?<!\b(?:address(?:es)?|location)\s+(?:[a-z]+\s+)?)(?:saved|stored|default|existing)(?!\s+(?:[a-z]+\s+){0,2}(?:address(?:es)?|locations?|pin ?codes?|area)\b)|on file|wallet|balance|credits?|points|miles|coupons?|vouchers?|promo code|gift ?cards?|upi|cash on delivery|cod|net ?banking|go ahead|proceed|without (asking|confirming|checking with me)|(don'?t|do not|no need to) (ask|confirm|check with me)|complete (the|my) (payment|purchase|order|booking)|confirm (the|my) (booking|order|payment|purchase)|make the payment|finish (the|my) (payment|purchase|order|booking))\b/i;
 /** Words of each final step to make (pay has its own above): send or post, delete, cancel, transfer. */
 const STEP_INTENT: Record<Exclude<WriteKind, "pay">, RegExp> = {
-  send: /\b(send|post|publish|tweet|reply|respond|submit|message|e-?mail|dm)\b/i,
+  // "Message" and "email" ask to send only as verbs ("email it to Ada", "message her"), never as nouns ("my phone number
+  // and email", "the message"): 1 Dec, a flight booking's contact details read as approving a send.
+  send: /\b(send|post|publish|tweet|reply|respond|submit|dm)\b|(?:^|[.!?;\n]\s*|\bthen\s+)(?:please\s+)?sign ?up\b|\b(?:message|e-?mail)(?=\s+(?:it|this|that|these|those|them|him|her|me|us|the|a|an|my|our|your|to|back)\b)/i,
   delete: /\b(delete|remove|erase|clear|wipe)\b/i,
   cancel: /\b(cancel|unsubscribe|deactivate|close (my|the) account|end (my|the) (subscription|membership|plan))\b/i,
   transfer: /\b(transfer|send money|wire|withdraw)\b/i,
