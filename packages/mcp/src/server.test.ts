@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ActOutcome } from "@pilotfish/agent";
 import { configFromEnv } from "./config.js";
-import { createMcpServer, failedRead, Inputs, isBotWall, NAV_TEXT_CHARS, slimNavEvidence, type PilotfishMcp } from "./server.js";
+import { createMcpServer, failedRead, Inputs, isBotWall, MAX_BATCH_STEPS, NAV_TEXT_CHARS, slimNavEvidence, type PilotfishMcp } from "./server.js";
 import { VERSION } from "./version.js";
 
 const TOOLS = [
@@ -51,6 +51,28 @@ describe("tool input schemas", () => {
     expect(Inputs.browser_select.safeParse({ ref: "e1", values: [] }).success).toBe(false);
   });
 
+  it("take up to MAX_BATCH_STEPS browser_actions steps, a form's worth, and say so in the tool's description", async () => {
+    const click = { action: "click", ref: "e1" };
+    const many = (n: number) => Inputs.browser_actions.safeParse({ actions: Array.from({ length: n }, () => click) });
+    expect(MAX_BATCH_STEPS).toBeGreaterThanOrEqual(20);
+    expect(many(14).success).toBe(true); // the 11-field form Claude sent as 14 steps (2 Dec), refused at 10
+    expect(many(MAX_BATCH_STEPS).success).toBe(true);
+    expect(many(MAX_BATCH_STEPS + 1).success).toBe(false);
+    expect(many(0).success).toBe(false);
+    const pf = createMcpServer({ config: configFromEnv({}) });
+    const client = new Client({ name: "t", version: "1" });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await Promise.all([pf.server.connect(a), client.connect(b)]);
+    try {
+      const tool = (await client.listTools()).tools.find((t) => t.name === "browser_actions")!;
+      expect(tool.description).toMatch(new RegExp(`^Up to ${MAX_BATCH_STEPS} steps`));
+      expect((tool.inputSchema.properties as { actions: { maxItems: number } }).actions.maxItems).toBe(MAX_BATCH_STEPS);
+    } finally {
+      await client.close();
+      await pf.close();
+    }
+  });
+
   it("check each browser_actions step as strictly as one tool: its own fields, all it needs, nothing of another action", () => {
     const steps = (...actions: unknown[]) => Inputs.browser_actions.safeParse({ actions });
     expect(
@@ -81,7 +103,7 @@ describe("tool input schemas", () => {
     refused({ action: "hover", ref: "e1" });
     refused({ action: "click", ref: "e1", x: 3 });
     expect(steps().success).toBe(false);
-    expect(steps(...Array.from({ length: 11 }, () => ({ action: "press", key: "Tab" }))).success).toBe(false);
+    expect(steps(...Array.from({ length: MAX_BATCH_STEPS + 1 }, () => ({ action: "press", key: "Tab" }))).success).toBe(false);
   });
 });
 

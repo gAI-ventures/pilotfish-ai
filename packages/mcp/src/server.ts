@@ -103,6 +103,14 @@ const STEP_FIELDS = {
   wait: ["seconds"],
 } as const;
 const STEP_REQUIRED: Record<keyof typeof STEP_FIELDS, number> = { click: 1, type: 2, select: 2, press: 1, scroll: 1, wait: 1 };
+/**
+ * The most steps one browser_actions call takes. It was 10, which a form of a dozen fields with its widgets does not fit
+ * in: Claude sent 14 steps on an 11-field form, ignored the schema's own maxItems, the call was refused whole and
+ * the form took more turns (2 Dec, two runs out of two). A batch still stops at the first failure, a new page, a
+ * dialog or a new tab, so a long one costs nothing a shorter one would not; the limit only keeps a runaway list out,
+ * and the description says it, since a client's model may not read maxItems.
+ */
+export const MAX_BATCH_STEPS = 30;
 
 /**
  * One browser_actions step: one flat object whose `action` says which fields it takes. Advertised flat (a union of
@@ -215,7 +223,7 @@ export const Inputs = {
     })
     .strict(),
   browser_resume: z.object({ timeout_s: z.number().int().min(5).max(900).optional().describe("Default 300") }).strict(),
-  browser_actions: z.object({ actions: z.array(Step).min(1).max(10), snapshot: QuietRef }).strict(),
+  browser_actions: z.object({ actions: z.array(Step).min(1).max(MAX_BATCH_STEPS), snapshot: QuietRef }).strict(),
   browser_tabs: z.object({ switch_to: z.string().min(1).max(10).optional().describe('Tab id to work in from now on, e.g. "t2"') }).strict(),
   browser_close: z.object({}).strict(),
   browser_page_tool: z
@@ -1020,7 +1028,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     {
       title: "Several actions in one call",
       description:
-        "Several steps in order in one call, e.g. fill a form's fields and submit it; each gets the same checks as its own tool. Stops at the first that fails, after one that moves the page to another address (later refs would belong to the old page), and after one that raised a dialog, opened a new tab, had a server write refused or unanswered, left the page still loading, or left a check or sign-in on the page. Returns a line per step with what each earlier step did that must not be lost (dialogs, tab, refused writes, invalid fields, choices, field read-back), then the evidence and visible screen after the last one run (snapshot:false: the evidence only).",
+        `Up to ${MAX_BATCH_STEPS} steps in order in one call, e.g. fill a form's fields and submit it; each gets the same checks as its own tool. Stops at the first that fails, after one that moves the page to another address (later refs would belong to the old page), and after one that raised a dialog, opened a new tab, had a server write refused or unanswered, left the page still loading, or left a check or sign-in on the page. Returns a line per step with what each earlier step did that must not be lost (dialogs, tab, refused writes, invalid fields, choices, field read-back), then the evidence and visible screen after the last one run (snapshot:false: the evidence only).`,
       inputSchema: Inputs.browser_actions,
       annotations: acting,
     },

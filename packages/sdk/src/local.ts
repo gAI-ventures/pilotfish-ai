@@ -161,7 +161,7 @@ export class LocalBrowser {
   scroll(direction: "up" | "down" | "left" | "right", o: { snapshot?: boolean } = {}): Promise<ToolResult> {
     return this.call("browser_scroll", { direction, ...o });
   }
-  /** Up to 10 steps in one call (a form's fields and its submit). */
+  /** Up to 30 steps in one call (a form's fields and its submit). */
   actions(steps: Step[], o: { snapshot?: boolean } = {}): Promise<ToolResult> {
     return this.call("browser_actions", { actions: steps, ...o });
   }

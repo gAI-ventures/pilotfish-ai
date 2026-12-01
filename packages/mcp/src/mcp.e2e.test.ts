@@ -361,7 +361,15 @@ const C1BASE_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Acc
 <button onclick="document.getElementById('h').textContent=document.getElementById('h').textContent+'+'">Count</button>
 ${Array.from({ length: 30 }, (_, i) => `<p>Line ${i + 1}: account settings apply to every device</p>`).join("")}</body></html>`;
 
-const textOf = (r: unknown): string => ((r as CallToolResult).content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
+/** A form of twelve fields, a checkbox and a submit that prints what it sent: one batch of 14 steps fills it. */
+const LONGFORM_FIELDS = ["First", "Last", "Email", "Phone", "Street", "Area", "City", "State", "Postcode", "Country", "Company", "Notes"];
+const LONGFORM_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Long form</title></head><body><h1>Long form</h1>
+<form id="f" onsubmit="event.preventDefault(); document.getElementById('sent').textContent = JSON.stringify(Object.fromEntries(new FormData(this)))">
+${LONGFORM_FIELDS.map((n) => `<label>${n} <input name="${n.toLowerCase()}"></label><br>`).join("\n")}
+<label><input type="checkbox" name="terms" value="yes"> I agree</label><br>
+<button type="submit">Continue</button></form><pre id="sent"></pre></body></html>`;
+
+const textOf = (r: unknown): string =>((r as CallToolResult).content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
 
 async function connect(pf: PilotfishMcp, capabilities: ConstructorParameters<typeof Client>[1] = {}): Promise<Client> {
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
@@ -412,6 +420,7 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
       if (u.startsWith("/scope2")) return void res.end(scopeHtml(true));
       if (u.startsWith("/scope1")) return void res.end(scopeHtml(false));
       if (u.startsWith("/reground")) return void res.end(regroundHtml(new URL(u, "http://x").searchParams.get("mode") ?? "reorder"));
+      if (u.startsWith("/longform")) return void res.end(LONGFORM_HTML);
       res.end(u.startsWith("/tablag") ? TABSORT_HTML : u.startsWith("/waitq") ? WAITQ_HTML : u.startsWith("/aria-hidden") ? ARIA_HIDDEN_HTML : u.startsWith("/folded") ? FOLDED_HTML : u.startsWith("/longtext") ? LONGTEXT_HTML : u.startsWith("/pick") ? PICK_HTML : u.startsWith("/quiet") ? QUIET_HTML : u.startsWith("/widget") ? WIDGET_HTML : u.startsWith("/suggest") ? SUGGEST_HTML : u.startsWith("/fares") ? FARES_HTML : u.startsWith("/sort") ? SORT_HTML : u.startsWith("/loading") ? LOADING_HTML : u.startsWith("/spinner") ? SPINNER_HTML : u.startsWith("/otp") ? OTP_HTML : u.startsWith("/results") ? RESULTS_HTML : u.startsWith("/signin") ? SIGNIN_HTML : u.startsWith("/robot") ? ROBOT_HTML : u.startsWith("/blocked") ? BLOCKED_HTML : HOME_HTML);
     });
     await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
@@ -1080,6 +1089,29 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
       expect(first.isError, textOf(first)).toBeFalsy();
       expect(second.isError, textOf(second)).toBeFalsy();
       expect(textOf(first)).toContain(`(${a} found again after the page redrew it`);
+    } finally {
+      await c.close();
+      await own.close();
+    }
+  }, 90_000);
+
+  it("fills a form of twelve fields, a checkbox and its submit in one browser_actions call of 14 steps", async () => {
+    // 2 Dec: Claude sent 14 steps for an 11-field form and the 10-step limit refused the call whole, twice.
+    const { own, c } = await freshClient();
+    try {
+      const nav = textOf(await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/longform` } }));
+      const field = (n: string) => new RegExp(`\\[(e\\d+)\\]<input[^\\n]*${n}`).exec(nav)![1]!;
+      const actions = [
+        ...LONGFORM_FIELDS.map((n) => ({ action: "type", ref: field(n), text: `${n} value` })),
+        { action: "click", ref: /\[(e\d+)\]<input[^\n]*checkbox/.exec(nav)![1]! },
+        { action: "click", ref: /\[(e\d+)\]<button[^\n]*Continue/.exec(nav)![1]! },
+      ];
+      expect(actions).toHaveLength(14);
+      const out = await c.callTool({ name: "browser_actions", arguments: { actions, snapshot: false } });
+      expect(out.isError, textOf(out)).toBeFalsy();
+      expect(textOf(out)).toMatch(/^14\. /m);
+      const sent = JSON.parse(textOf(await c.callTool({ name: "browser_query", arguments: { expression: "document.getElementById('sent').textContent" } })).split("\n")[0]!) as Record<string, string>;
+      expect(sent).toEqual({ ...Object.fromEntries(LONGFORM_FIELDS.map((n) => [n.toLowerCase(), `${n} value`])), terms: "yes" });
     } finally {
       await c.close();
       await own.close();
