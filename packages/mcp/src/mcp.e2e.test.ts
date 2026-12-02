@@ -5,7 +5,7 @@
 // browser calls without a single model request.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -2683,5 +2683,116 @@ describe.skipIf(!E2E)("the CLI over stdio, with no API key", () => {
       await client.close();
     }
     expect(modelCalls).toEqual([]);
+  }, 120_000);
+});
+
+// browser_upload (PILOTFISH_UPLOAD_DIR): a plain file input (set directly), a styled button that opens the file chooser
+// of a hidden input (the chooser is answered), refusals that leave the inputs untouched, no tool without a folder, and
+// a browser started while the folder was empty uploading a file put there later (no browser_close needed).
+const UPLOAD_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Apply</title></head><body><h1>Apply</h1>
+<label for="plain">Resume file</label><input type="file" id="plain" multiple onchange="document.getElementById('out1').textContent='Plain: '+[...this.files].map(f=>f.name).join(', ')">
+<p id="out1">Plain: none</p>
+<input type="file" id="hidden" style="display:none" onchange="document.getElementById('out2').textContent='Attached: '+[...this.files].map(f=>f.name).join(', ')">
+<button type="button" onclick="document.getElementById('hidden').click()">Attach resume</button>
+<p id="out2">Attached: none</p></body></html>`;
+
+describe.skipIf(!E2E)("browser_upload e2e", () => {
+  let site: Server;
+  let origin: string;
+  let root: string;
+  const base = { headless: true, allowedHosts: ["127.0.0.1"], allowPrivateNetwork: true, secrets: {}, interventionTimeoutMs: 30_000, allowScreenshots: true } satisfies McpConfig;
+  const refsOf = (nav: string) => ({
+    input: nav.match(/\[(e\d+)\]<input[^\n]*id="plain"/)?.[1] ?? nav.match(/\[(e\d+)\][^\n]*Resume file/)?.[1],
+    button: nav.match(/\[(e\d+)\]<button[^\n]*Attach resume/)?.[1],
+  });
+  const counts = async (client: Client) =>
+    JSON.parse(textOf(await client.callTool({ name: "browser_query", arguments: { expression: "[document.getElementById('plain').files.length, document.getElementById('hidden').files.length]" } }))) as [number, number];
+
+  beforeAll(async () => {
+    site = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(UPLOAD_HTML);
+    });
+    await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
+    origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+    root = realpathSync(mkdtempSync(join(tmpdir(), "pf-upload-e2e-")));
+    mkdirSync(join(root, "uploads"));
+    mkdirSync(join(root, "later"));
+    writeFileSync(join(root, "uploads", "resume.pdf"), "%PDF-1.4\n%%EOF\n");
+    writeFileSync(join(root, "uploads", "cover.txt"), "Dear team");
+    writeFileSync(join(root, "secret.txt"), "outside the folder");
+  }, 60_000);
+
+  afterAll(async () => {
+    site?.close();
+    if (root) rmSync(root, { recursive: true, force: true });
+  });
+
+  it("no folder configured: browser_upload is not listed", async () => {
+    const plain = createMcpServer({ config: base });
+    const c = await connect(plain);
+    try {
+      expect((await c.listTools()).tools.map((t) => t.name)).not.toContain("browser_upload");
+    } finally {
+      await c.close();
+      await plain.close();
+    }
+  });
+
+  it("refuses unknown names and paths outside the folder, touching neither input; then uploads through a plain input and a styled button", async () => {
+    const pf = createMcpServer({ config: { ...base, uploadDir: join(root, "uploads") } });
+    const client = await connect(pf);
+    try {
+      const nav = textOf(await client.callTool({ name: "browser_navigate", arguments: { url: `${origin}/apply` } }));
+      const { input, button } = refsOf(nav);
+      expect(input, nav).toBeTruthy();
+      expect(button, nav).toBeTruthy();
+
+      for (const files of [["nope.pdf"], ["../secret.txt"], [join(root, "secret.txt")]]) {
+        for (const ref of [input, button]) {
+          const r = await client.callTool({ name: "browser_upload", arguments: { ref, files } });
+          expect(r.isError, files.join()).toBe(true);
+          expect(textOf(r)).toContain("Files you can upload: cover.txt, resume.pdf.");
+          expect(textOf(r)).not.toContain(root);
+        }
+      }
+      expect(await counts(client)).toEqual([0, 0]);
+
+      // A plain <input type=file>: its files are set directly.
+      const plainUp = await client.callTool({ name: "browser_upload", arguments: { ref: input, files: ["resume.pdf", "cover.txt"] } });
+      expect(plainUp.isError, textOf(plainUp)).toBeFalsy();
+      expect(textOf(plainUp)).toContain("Plain: resume.pdf, cover.txt");
+
+      // A styled button that opens the file chooser of a hidden input.
+      const styled = await client.callTool({ name: "browser_upload", arguments: { ref: button, files: ["resume.pdf"] } });
+      expect(styled.isError, textOf(styled)).toBeFalsy();
+      expect(textOf(styled)).toContain("Attached: resume.pdf");
+      expect(await counts(client)).toEqual([2, 1]);
+      expect(textOf(await client.callTool({ name: "browser_query", arguments: { expression: "document.getElementById('hidden').files[0].name" } }))).toContain("resume.pdf");
+    } finally {
+      await client.close();
+      await pf.close();
+    }
+  }, 120_000);
+
+  it("a browser started while the folder was empty uploads a file put there later, without browser_close", async () => {
+    const pf = createMcpServer({ config: { ...base, uploadDir: join(root, "later") } });
+    const client = await connect(pf);
+    try {
+      const nav = textOf(await client.callTool({ name: "browser_navigate", arguments: { url: `${origin}/apply` } }));
+      const { input } = refsOf(nav);
+      expect(input, nav).toBeTruthy();
+      const none = await client.callTool({ name: "browser_upload", arguments: { ref: input, files: ["cv.pdf"] } });
+      expect(none.isError).toBe(true);
+      expect(textOf(none)).toContain("The upload folder has no files");
+      writeFileSync(join(root, "later", "cv.pdf"), "%PDF-1.4\n%%EOF\n");
+      const up = await client.callTool({ name: "browser_upload", arguments: { ref: input, files: ["cv.pdf"] } });
+      expect(up.isError, textOf(up)).toBeFalsy();
+      expect(textOf(up)).toContain("Plain: cv.pdf");
+      expect(await counts(client)).toEqual([1, 0]);
+    } finally {
+      await client.close();
+      await pf.close();
+    }
   }, 120_000);
 });

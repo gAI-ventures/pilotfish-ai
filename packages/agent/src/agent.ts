@@ -410,6 +410,11 @@ export interface AgentOptions {
   tabs?: TabManager;
   /** Files the agent may upload, by name (the model sees names only, never paths). Enables upload_file. */
   files?: Record<string, string>;
+  /**
+   * upload_file on even while `files` is empty: for a caller that refills that same object later (the open MCP reads
+   * its upload folder before each upload, so a folder empty when the browser started still uploads what is put in it).
+   */
+  enableUpload?: boolean;
   /** Enable the `note` tool: a findings ledger kept out of context clearing (read it with `notes`). */
   enableNotes?: boolean;
   /**
@@ -2147,7 +2152,7 @@ export class Agent {
     if (opts.enableQuery) for (const t of ["query", "collect"] as const) this.enabled.add(t);
     if (opts.enableFill) this.enabled.add("fill");
     if (opts.enableNotes) this.enabled.add("note");
-    if (opts.files && Object.keys(opts.files).length) this.enabled.add("upload_file");
+    if (opts.files && (opts.enableUpload || Object.keys(opts.files).length)) this.enabled.add("upload_file");
     // Output guard: a view of its own over the broker (a shared one is never switched or given this agent's callback).
     const broker = opts.secretBroker ?? new SecretBroker(opts.secrets);
     this.secrets = opts.guardSecretOutput ? guardedView(broker, opts.onSecretOutput ?? null) : broker;
@@ -5167,7 +5172,8 @@ export class Agent {
         }
         case "upload_file": {
           const names = input["files"] as string[];
-          const missing = names.filter((n) => !this.opts.files?.[n]);
+          // Own keys only: a name such as "toString" or "constructor" is no file.
+          const missing = names.filter((n) => !this.opts.files || !Object.hasOwn(this.opts.files, n));
           if (missing.length) return err(`Unknown file(s): ${missing.join(", ")}. Available: ${Object.keys(this.opts.files ?? {}).join(", ")}`);
           const paths = names.map((n) => this.opts.files![n]!);
           const node = (this.turnSnapshot ?? this.lastSnapshot)?.byRef.get(String(input["ref"]));

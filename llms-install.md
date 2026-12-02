@@ -43,6 +43,8 @@ On Windows, if the client cannot start `npx` directly, use `"command": "cmd"` an
   they are, instead of a fresh one. The user first turns remote debugging on at `chrome://inspect/#remote-debugging`
   (version 144 or later) and chooses Allow when the browser asks.
 - `PILOTFISH_CHROME=/path/to/chrome` picks the browser.
+- `PILOTFISH_UPLOAD_DIR=/path/to/folder` lets `browser_upload` attach the files in that folder (by name, never by
+  path) to a page's upload field, such as a resume on an application form.
 
 The full list of tools and settings: https://pilotfish.gai.ventures/docs/open-settings and
 https://pilotfish.gai.ventures/docs/open-tools.

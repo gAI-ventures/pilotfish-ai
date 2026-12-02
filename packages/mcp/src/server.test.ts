@@ -1,6 +1,8 @@
 // Protocol-level tests that need no browser: the tool list (direct browser tools only), strict input
 // validation, a start with no API key in the environment, and no model client anywhere in the package.
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -26,8 +28,9 @@ describe("tool input schemas", () => {
   });
 
   it("are the direct browser tools only: no task runner of pilotfish's own", () => {
-    // browser_page_tool (a page's WebMCP tools) is listed only once a page offers some (mcp.e2e.test.ts).
-    expect(Object.keys(Inputs).sort()).toEqual([...TOOLS, "browser_page_tool"].sort());
+    // browser_page_tool (a page's WebMCP tools) is listed only once a page offers some (mcp.e2e.test.ts); browser_upload
+    // only when PILOTFISH_UPLOAD_DIR is set (below).
+    expect(Object.keys(Inputs).sort()).toEqual([...TOOLS, "browser_page_tool", "browser_upload"].sort());
   });
 
   it("take a page tool's name and an open object of arguments", () => {
@@ -888,3 +891,129 @@ describe("failedRead: a page browser_get_text could not open, in its own lines (
   });
 });
 
+
+describe("browser_upload (PILOTFISH_UPLOAD_DIR; the executor stubbed: no browser)", () => {
+  let root: string;
+  let dir: string;
+  const textOf = (r: CallToolResult) => r.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
+  const start = async (config: ReturnType<typeof configFromEnv>) => {
+    const pf = createMcpServer({ config });
+    const acts: string[] = [];
+    pf.session.act = async (name, input) => {
+      acts.push(`${name} ${JSON.stringify(input)}`);
+      return { ok: true, summary: `${name}: changed`, text: "upload resume.pdf to e4" } as ActOutcome;
+    };
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await pf.server.connect(serverSide);
+    const client = new Client({ name: "upload", version: "1" });
+    await client.connect(clientSide);
+    const upload = async (args: Record<string, unknown>) => (await client.callTool({ name: "browser_upload", arguments: args })) as CallToolResult;
+    return { pf, client, acts, upload, close: async () => (await client.close(), await pf.close()) };
+  };
+
+  beforeAll(() => {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "pf-upload-server-")));
+    dir = join(root, "uploads");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "resume.pdf"), "%PDF-1.4");
+    writeFileSync(join(root, "outside.txt"), "not for upload");
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("no folder configured: not listed, a call is refused, and the instructions say nothing of uploads", async () => {
+    const s = await start(configFromEnv({}, "linux"));
+    try {
+      expect((await s.client.listTools()).tools.map((t) => t.name)).not.toContain("browser_upload");
+      const r = await s.upload({ ref: "e4", files: ["resume.pdf"] });
+      expect(r.isError).toBe(true);
+      expect(s.acts).toEqual([]);
+      expect(s.client.getInstructions() ?? "").not.toMatch(/upload/i);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("with a folder: listed with a strict schema; the description names its files, never its path; no server instructions added", async () => {
+    const s = await start(configFromEnv({ PILOTFISH_UPLOAD_DIR: dir }, "linux"));
+    try {
+      const t = (await s.client.listTools()).tools.find((x) => x.name === "browser_upload")!;
+      expect(t).toBeDefined();
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      expect(t.inputSchema.required).toEqual(["ref", "files"]);
+      expect(t.annotations?.readOnlyHint).toBe(false);
+      expect(t.description).toContain("Files at server start: resume.pdf (a refusal lists the current ones).");
+      expect(t.description).not.toContain(root);
+      // The names ride in the tool list (cached between a client's sessions), never in the instructions (written anew).
+      expect(s.client.getInstructions() ?? "").not.toMatch(/upload/i);
+      expect(Inputs.browser_upload.safeParse({ ref: "e4", files: ["resume.pdf"], path: "/x" }).success).toBe(false);
+      expect(Inputs.browser_upload.safeParse({ ref: "e4", files: [] }).success).toBe(false);
+      expect(Inputs.browser_upload.safeParse({ ref: "e4", files: Array(11).fill("a.pdf") }).success).toBe(false);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("an unknown name or a path is refused with the folder's current names, before anything runs; a known name goes to upload_file", async () => {
+    const s = await start(configFromEnv({ PILOTFISH_UPLOAD_DIR: dir }, "linux"));
+    try {
+      const listed = "Files you can upload: resume.pdf.";
+      const pathHint = " (give a file's name, never a path)";
+      // Each refusal's whole message: the never-a-path hint only when a name given is path-like.
+      const cases: [string[], string][] = [
+        [["nope.pdf"], `Nothing was uploaded. Not a file in the upload folder: nope.pdf. ${listed}`],
+        [["nope.pdf", "other.doc"], `Nothing was uploaded. Not a file in the upload folder: nope.pdf, other.doc. ${listed}`],
+        [["toString"], `Nothing was uploaded. Not a file in the upload folder: toString. ${listed}`],
+        [["../outside.txt"], `Nothing was uploaded. Not a file in the upload folder: a path${pathHint}. ${listed}`],
+        [[join(root, "outside.txt")], `Nothing was uploaded. Not a file in the upload folder: a path${pathHint}. ${listed}`],
+        [["sub\\x.pdf"], `Nothing was uploaded. Not a file in the upload folder: a path${pathHint}. ${listed}`],
+        [[".."], `Nothing was uploaded. Not a file in the upload folder: a path${pathHint}. ${listed}`],
+        [["resume.pdf", "../outside.txt"], `Nothing was uploaded. Not a file in the upload folder: a path${pathHint}. ${listed}`],
+        [["nope.pdf", "../outside.txt"], `Nothing was uploaded. Not a file in the upload folder: nope.pdf, a path${pathHint}. ${listed}`],
+      ];
+      for (const [files, message] of cases) {
+        const r = await s.upload({ ref: "e4", files });
+        expect(r.isError, files.join()).toBe(true);
+        expect(textOf(r), files.join()).toBe(message);
+        expect(textOf(r)).not.toContain(root);
+      }
+      expect(s.acts).toEqual([]);
+      const ok = await s.upload({ ref: "e4", files: ["resume.pdf"] });
+      expect(ok.isError, textOf(ok)).toBeFalsy();
+      expect(s.acts).toEqual(['upload_file {"ref":"e4","files":["resume.pdf"]}']);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("a file added after the server started is found; an empty folder says what to do", async () => {
+    const empty = join(root, "empty");
+    mkdirSync(empty);
+    const s = await start(configFromEnv({ PILOTFISH_UPLOAD_DIR: empty }, "linux"));
+    try {
+      expect((await s.client.listTools()).tools.find((x) => x.name === "browser_upload")!.description).toContain("The folder was empty at server start");
+      const r = await s.upload({ ref: "e4", files: ["cv.pdf"] });
+      expect(textOf(r)).toContain("The upload folder has no files: ask the user to put the file there (PILOTFISH_UPLOAD_DIR).");
+      writeFileSync(join(empty, "cv.pdf"), "%PDF-1.4");
+      const ok = await s.upload({ ref: "e4", files: ["cv.pdf"] });
+      expect(ok.isError, textOf(ok)).toBeFalsy();
+      expect(s.acts).toEqual(['upload_file {"ref":"e4","files":["cv.pdf"]}']);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("a large folder: the description names the first 20 and a count", async () => {
+    const big = join(root, "big");
+    mkdirSync(big);
+    for (let i = 0; i < 25; i++) writeFileSync(join(big, `doc${String(i).padStart(2, "0")}.pdf`), "x");
+    const s = await start(configFromEnv({ PILOTFISH_UPLOAD_DIR: big }, "linux"));
+    try {
+      const d = (await s.client.listTools()).tools.find((x) => x.name === "browser_upload")!.description!;
+      expect(d).toContain("doc00.pdf");
+      expect(d).toContain("doc19.pdf and 5 more");
+      expect(d).not.toContain("doc20.pdf");
+    } finally {
+      await s.close();
+    }
+  });
+});

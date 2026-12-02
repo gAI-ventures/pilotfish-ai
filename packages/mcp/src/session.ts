@@ -30,6 +30,7 @@ import {
 } from "@pilotfish/agent";
 import { attachInterrupts, type Interrupts } from "@pilotfish/interrupts";
 import type { McpConfig } from "./config.js";
+import { listUploads } from "./uploads.js";
 
 /**
  * What Agent.obstacle() reports (kept structural): an obstacle, or a page that could not be verified (`unread`; `changed`
@@ -197,6 +198,11 @@ export class BrowserSession {
   private queue: Promise<unknown> = Promise.resolve();
   /** The configured allowlist and private-network rule, for every tool. */
   private readonly policy: ActionPolicy;
+  /**
+   * browser_upload's files (PILOTFISH_UPLOAD_DIR), name → path: one object the executor holds by reference, refilled in
+   * place from the folder before each upload (refreshUploads), so a file added while the browser is open is found.
+   */
+  private readonly uploads: Record<string, string> = {};
   /** A request's confirmation channel must not be overwritten by another connection. */
   private readonly callContext = new AsyncLocalStorage<CallChannel>();
 
@@ -609,6 +615,13 @@ export class BrowserSession {
     return this.agent ? this.agent.scrubOutput(text) : text;
   }
 
+  /** The upload folder's file names now, refilling the map the executor holds; none without PILOTFISH_UPLOAD_DIR. */
+  refreshUploads(): string[] {
+    for (const k of Object.keys(this.uploads)) delete this.uploads[k];
+    if (this.config.uploadDir) Object.assign(this.uploads, listUploads(this.config.uploadDir));
+    return Object.keys(this.uploads);
+  }
+
   private executor(): Agent {
     this.agent ??= new Agent(this.tabs!.current, {
       tabs: this.tabs!,
@@ -650,6 +663,9 @@ export class BrowserSession {
       snapshotMoreHint: "browser_scroll for the next screen, browser_get_text for the page's text, or browser_snapshot (whole_page) for every element",
       // A page's WebMCP tools are listed with its snapshot, for browser_page_tool (enabled once a page offers one).
       pageToolCall: "browser_page_tool",
+      // browser_upload: files from the upload folder, by name (the model never gives a path). The map is refilled before
+      // each upload, so upload_file stays on even while the folder is empty.
+      ...(this.config.uploadDir ? { files: this.uploads, enableUpload: true } : {}),
     });
     return this.agent;
   }

@@ -1,5 +1,8 @@
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { configFromEnv, parseHosts, parseSecrets, searchOn } from "./config.js";
+import { configFromEnv, parseHosts, parseSecrets, parseUploadDir, searchOn } from "./config.js";
 
 describe("parseSecrets", () => {
   it("accepts plain values and specs, and normalizes allowed hosts", () => {
@@ -112,5 +115,38 @@ describe("browser_search settings (21 Nov)", () => {
     expect(searchOn({ allowedHosts: ["a.com"] })).toBe(false);
     expect(searchOn({ allowedHosts: ["a.com"], search: true })).toBe(true);
     expect(searchOn({ allowedHosts: [], search: false })).toBe(false);
+  });
+});
+
+describe("PILOTFISH_UPLOAD_DIR (browser_upload's folder)", () => {
+  it("unset or blank: no folder, and no uploadDir key", () => {
+    expect(parseUploadDir(undefined)).toBeUndefined();
+    expect(parseUploadDir("  ")).toBeUndefined();
+    expect(configFromEnv({}, "linux")).not.toHaveProperty("uploadDir");
+  });
+
+  it("an existing folder: its real absolute path (a trailing separator or spaces resolve the same; ~ is the home folder)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pf-upload-"));
+    try {
+      const real = realpathSync(dir);
+      expect(parseUploadDir(dir)).toBe(real);
+      expect(parseUploadDir(` ${dir}/ `)).toBe(real);
+      expect(configFromEnv({ PILOTFISH_UPLOAD_DIR: dir }, "linux").uploadDir).toBe(real);
+      expect(parseUploadDir("~")).toBe(realpathSync(homedir()));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a missing path or a file is refused at startup, naming the setting", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pf-upload-"));
+    try {
+      writeFileSync(join(dir, "resume.pdf"), "x");
+      expect(() => parseUploadDir(join(dir, "nope"))).toThrow(/^PILOTFISH_UPLOAD_DIR: .* does not exist/);
+      expect(() => parseUploadDir(join(dir, "resume.pdf"))).toThrow(/^PILOTFISH_UPLOAD_DIR: .* is not a folder/);
+      expect(() => configFromEnv({ PILOTFISH_UPLOAD_DIR: join(dir, "nope") })).toThrow(/PILOTFISH_UPLOAD_DIR/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

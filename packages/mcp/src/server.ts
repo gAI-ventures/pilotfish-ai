@@ -21,8 +21,12 @@ import { createHash } from "node:crypto";
 import { configFromEnv, searchOn, type McpConfig } from "./config.js";
 import { checkQueryText, InvalidSchemaError, schemaCheck } from "./query-schema.js";
 import { BrowserSession, type CallChannel, type PageCheck, type PageObstacle, type PageUnread, type SessionOptions } from "./session.js";
+import { listUploads, plainName, unknownNames } from "./uploads.js";
 import { VERSION } from "./version.js";
 import { SEARCH_DEFAULT_RESULTS, searchEngineQuery, webSearch } from "./web-search.js";
+
+/** browser_upload's description names at most this many of the folder's files (a refusal names them all). */
+const UPLOAD_NAMES_SHOWN = 20;
 
 const hostOf = (url: string): string => {
   try {
@@ -194,6 +198,15 @@ export const Inputs = {
     })
     .strict(),
   browser_select: z.object({ ref: Ref, values: z.array(z.string()).min(1).max(50), snapshot: QuietRef, expect: ExpectRef, escalate: EscalateRef }).strict(),
+  browser_upload: z
+    .object({
+      ref: Ref,
+      files: z.array(z.string().min(1).max(255)).min(1).max(10).describe('Names of files in the upload folder, e.g. "resume.pdf" (names only, never paths)'),
+      snapshot: QuietRef,
+      expect: ExpectRef,
+      escalate: EscalateRef,
+    })
+    .strict(),
   browser_press: z.object({ key: z.string().min(1).max(40).describe('e.g. "Enter", "Escape", "Tab", "ArrowDown", "Control+a"'), snapshot: QuietRef, expect: ExpectRef, escalate: EscalateRef }).strict(),
   browser_scroll: z.object({ direction: Direction, snapshot: QuietRef }).strict(),
   browser_screenshot: z.object({}).strict(),
@@ -755,7 +768,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
   const RECOVERY =
     `To recover: a value on this page only may be gone from a fresh page (browser_navigate). A password typed into a password field stays guarded until browser_close, which ${config.connect ? "starts over for every client of this server (it closes pilotfish's tabs; the user's own browser keeps its cookies and sign-ins)" : "starts a fresh browser for every client of this server (cookies and sign-ins are lost)"}. A configured secret is guarded for the server's life: if most replies are withheld, the value may be too short to guard without matching ordinary text. Do not pad or replace the configured value while the real credential is unchanged: that would remove its protection. Where the service allows it, tell the user to change the real credential to a longer one at its source, then update PILOTFISH_SECRETS to match and restart the server; if the credential cannot be changed, its protection stays and such replies stay withheld.`;
   const unsafeOutput = (tool: string, r: CallToolResult, why = "It would show a secret value (a configured secret, or a password typed into a password field earlier in this session) in some form, and it cannot be shown without that value or without altering its refs, numbers or wording."): CallToolResult => {
-    const verb: Record<string, string> = { browser_navigate: "navigate", browser_click: "click", browser_type: "type", browser_select: "select", browser_press: "key press", browser_scroll: "scroll", browser_wait: "wait" };
+    const verb: Record<string, string> = { browser_navigate: "navigate", browser_click: "click", browser_type: "type", browser_select: "select", browser_upload: "upload", browser_press: "key press", browser_scroll: "scroll", browser_wait: "wait" };
     // What the executor did is said apart from what it brought about on the page, which this reply cannot say.
     const noRepeat = "Do not repeat it blindly: a repeat can repeat its side effects (a second submit, order, payment or message); check the page another way first.";
     const action =
@@ -903,6 +916,38 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     { title: "Select options", description: "Choose option(s) of a <select> by label or value. Returns evidence.", inputSchema: Inputs.browser_select, annotations: { ...acting, destructiveHint: false, idempotentHint: true } },
     (args, extra) => direct(extra, "select_option", { ref: args.ref, values: args.values }, true, actOpts(args)),
   );
+
+  // browser_upload (PILOTFISH_UPLOAD_DIR): files from that one folder, by name. Listed only when the folder is set, so a
+  // session without it pays nothing for it. The folder is read again on every call: a file added since the server
+  // started is found, and a refusal lists the names there now. The folder's own path is never said (a home folder).
+  if (config.uploadDir) {
+    const atStart = Object.keys(listUploads(config.uploadDir));
+    const named = atStart.slice(0, UPLOAD_NAMES_SHOWN);
+    const files = atStart.length
+      ? ` Files at server start: ${named.join(", ")}${atStart.length > named.length ? ` and ${atStart.length - named.length} more` : ""} (a refusal lists the current ones).`
+      : " The folder was empty at server start; a refusal lists the current files.";
+    tool(
+      "browser_upload",
+      {
+        title: "Upload files",
+        description: `Attach files from the upload folder, by name, to a file input or to the button that opens a file chooser (e.g. "Attach resume"). Names only, never paths. Returns evidence.${files}`,
+        inputSchema: Inputs.browser_upload,
+        annotations: acting,
+      },
+      async (args, extra) => {
+        const names = session.refreshUploads();
+        const listed = names.length ? `Files you can upload: ${names.join(", ")}.` : "The upload folder has no files: ask the user to put the file there (PILOTFISH_UPLOAD_DIR).";
+        const unknown = unknownNames(args.files, Object.fromEntries(names.map((n) => [n, n])));
+        if (unknown.length) {
+          // A path given is not repeated back (it may name a private folder): only a plain name the folder lacks is.
+          const said = [...new Set(unknown.map((n) => (plainName(n) ? n : "a path")))];
+          const hint = unknown.some((n) => !plainName(n)) ? " (give a file's name, never a path)" : "";
+          return text(`Nothing was uploaded. Not a file in the upload folder: ${said.join(", ")}${hint}. ${listed}`, true);
+        }
+        return direct(extra, "upload_file", { ref: args.ref, files: args.files }, true, actOpts(args));
+      },
+    );
+  }
 
   tool(
     "browser_press",
