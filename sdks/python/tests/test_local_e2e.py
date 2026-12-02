@@ -115,3 +115,42 @@ def test_without_on_question_an_irreversible_step_is_refused_and_nothing_happens
             r = e.result
         assert re.search(r"confirm|approv|refus|irreversible", r.text, re.IGNORECASE)
         assert "Order placed" not in b.get_text(selector="#out").text
+
+
+APPLY = """<!doctype html><title>Apply</title><main><h1>Apply</h1><label for="cv">Resume file</label>
+<input type="file" id="cv" onchange="document.getElementById('out').textContent='Attached: '+[...this.files].map(f=>f.name).join(', ')">
+<p id="out">Attached: none</p></main>"""
+
+
+class _Apply(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        body = APPLY.encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", "text/html")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+def test_upload_attaches_a_file_from_upload_dir_by_name_and_refuses_a_path(tmp_path: Path) -> None:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Apply)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = tmp_path / "uploads"
+    folder.mkdir()
+    (folder / "resume.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+    b = start(upload_dir=str(folder))
+    try:
+        assert "browser_upload" in [t["name"] for t in b.tools()]
+        nav = b.navigate(f"http://127.0.0.1:{server.server_address[1]}/")
+        m = re.search(r'\[(e\d+)\]<input[^\n]*id="cv"', nav.text) or re.search(r"\[(e\d+)\][^\n]*Resume file", nav.text)
+        assert m, nav.text
+        with pytest.raises(LocalToolError) as refused:
+            b.upload(m.group(1), ["../resume.pdf"])
+        assert "Files you can upload: resume.pdf." in refused.value.result.text
+        assert "Attached: resume.pdf" in b.upload(m.group(1), ["resume.pdf"]).text
+    finally:
+        b.close()
+        server.shutdown()

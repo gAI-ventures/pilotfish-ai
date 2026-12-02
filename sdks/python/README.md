@@ -286,7 +286,7 @@ with LocalBrowser.start() as b:
 ```
 
 Tools: `navigate(url, snapshot=, expect=, escalate=)`, `snapshot(whole_page=False)`, `click(ref)`,
-`type(ref, text, submit=)`, `select(ref, values)`, `press(key)`, `scroll(direction)`, `actions(steps)` (up to 10 in
+`type(ref, text, submit=)`, `select(ref, values)`, `upload(ref, files)` (files from `upload_dir`, by name), `press(key)`, `scroll(direction)`, `actions(steps)` (up to 10 in
 one call), `query(expression, schema=)` (`.value`), `find(query)`, `get_text(max_chars=, selector=, offset=, mode=, url=)`,
 `screenshot()` (JPEG bytes), `wait(seconds, until=, gone=, in_=)`, `resume(timeout_s=)`,
 `search(query, max_results=, site=)` (the web, without the browser), `tabs(switch_to=)`,
@@ -295,7 +295,8 @@ one call), `query(expression, schema=)` (`.value`), `find(query)`, `get_text(max
 unless `throw_on_error=False`.
 
 `LocalBrowser.start(...)` takes `headless`, `allowed_hosts`, `allow_private` (localhost and private networks, for
-testing your own app), `secrets` (typed as `{{name}}`, never in any result), `chrome`, `env` (further
+testing your own app), `secrets` (typed as `{{name}}`, never in any result), `chrome`, `upload_dir` (a folder
+`upload` attaches files from, by name only), `env` (further
 [settings](https://pilotfish.gai.ventures/docs/open-settings)), `command`, `timeout` (per call, 300 s) and
 `on_question`. Without `on_question` an irreversible step (pay, send, delete) is refused and a page that needs a
 person says so in the result. With it, you decide:

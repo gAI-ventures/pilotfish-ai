@@ -173,13 +173,14 @@ await browser.close();
 It starts the open MCP ([`@gaiventures/pilotfish-mcp`](https://www.npmjs.com/package/@gaiventures/pilotfish-mcp))
 and talks to it over stdio: the installed package when there is one (`npm install @gaiventures/pilotfish-mcp` to pin
 it), else `npx -y @gaiventures/pilotfish-mcp`. Every browser tool is a method: `navigate`, `snapshot`, `click`,
-`type`, `select`, `press`, `scroll`, `actions` (up to 30 steps in one call), `query`, `find`, `getText`,
+`type`, `select`, `upload` (files from `uploadDir`, by name), `press`, `scroll`, `actions` (up to 30 steps in one call), `query`, `find`, `getText`,
 `screenshot`, `wait`, `resume`, `search` (the web, without the browser), `tabs`, `pageTool`, plus `call(name, args)` for any tool by name and `close`. Each
 returns `{text, images, structured, isError}`; a tool's error is thrown as `LocalToolError` (`throwOnError: false`
 returns it instead).
 
 Options: `headless`, `allowedHosts`, `allowPrivate` (localhost, for testing your own app), `secrets` (typed as
-`{{name}}`, never in any result), `chrome`, `env` (any of the MCP's settings), `command`, `timeoutMs`.
+`{{name}}`, never in any result), `chrome`, `uploadDir` (a folder `upload` attaches files from, by name only),
+`env` (any of the MCP's settings), `command`, `timeoutMs`.
 
 A step that looks irreversible (pay, place an order, send, delete) needs a yes, and a page that needs a person (a
 sign-in, a code, a CAPTCHA) is theirs to handle in the window. Pass `onQuestion` to answer:

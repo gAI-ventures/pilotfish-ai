@@ -79,6 +79,7 @@ def settings_env(
     secrets: Optional[Mapping[str, Any]] = None,
     chrome: Optional[str] = None,
     env: Optional[Mapping[str, str]] = None,
+    upload_dir: Optional[str] = None,
 ) -> Dict[str, str]:
     """The MCP's settings as environment variables (https://pilotfish.gai.ventures/docs/open-settings)."""
     out: Dict[str, str] = {}
@@ -92,6 +93,8 @@ def settings_env(
         out["PILOTFISH_SECRETS"] = json.dumps(dict(secrets))
     if chrome:
         out["PILOTFISH_CHROME"] = chrome
+    if upload_dir:
+        out["PILOTFISH_UPLOAD_DIR"] = upload_dir
     out.update(env or {})
     return out
 
@@ -137,6 +140,7 @@ class LocalBrowser:
         on_question: Optional[OnQuestion] = None,
         throw_on_error: bool = True,
         timeout: float = 300.0,
+        upload_dir: Optional[str] = None,
     ) -> "LocalBrowser":
         """Start the open MCP and connect to it.
 
@@ -154,12 +158,13 @@ class LocalBrowser:
                 steps are refused and a page that needs a person says so in the result.
             throw_on_error: Raise LocalToolError when a tool answers with an error (default); False returns the result.
             timeout: Per-call timeout, seconds (default 5 min: ``resume`` waits for a person).
+            upload_dir: A folder ``upload`` attaches files from, by name only (PILOTFISH_UPLOAD_DIR). Default: none.
         """
         cmd = list(command) if command else default_command()
         if not cmd:
             raise PilotfishError(0, {"error": "command is empty", "code": "mcp_start_failed"})
         exe = shutil.which(cmd[0]) or cmd[0]
-        full_env = {**os.environ, **settings_env(headless, allowed_hosts, allow_private, secrets, chrome, env)}
+        full_env = {**os.environ, **settings_env(headless, allowed_hosts, allow_private, secrets, chrome, env, upload_dir=upload_dir)}
         try:
             proc = subprocess.Popen([exe, *cmd[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=full_env)
         except OSError as e:
@@ -201,6 +206,10 @@ class LocalBrowser:
 
     def select(self, ref: str, values: Sequence[str], snapshot: Optional[bool] = None, expect: Optional[Mapping[str, Any]] = None, escalate: Optional[bool] = None) -> ToolResult:
         return self.call("browser_select", _args(ref=ref, values=list(values), snapshot=snapshot, expect=expect, escalate=escalate))
+
+    def upload(self, ref: str, files: Sequence[str], snapshot: Optional[bool] = None, expect: Optional[Mapping[str, Any]] = None, escalate: Optional[bool] = None) -> ToolResult:
+        """Attach files from the ``upload_dir`` folder, by name (``["resume.pdf"]``, never a path), to a file input or the button that opens a file chooser."""
+        return self.call("browser_upload", _args(ref=ref, files=list(files), snapshot=snapshot, expect=expect, escalate=escalate))
 
     def press(self, key: str, snapshot: Optional[bool] = None, expect: Optional[Mapping[str, Any]] = None, escalate: Optional[bool] = None) -> ToolResult:
         """A key or shortcut: ``Enter``, ``Escape``, ``Control+a``."""

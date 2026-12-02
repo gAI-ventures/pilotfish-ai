@@ -52,6 +52,8 @@ export interface LocalOptions {
   secrets?: Record<string, string | { value?: string; totp?: string; allowedHosts?: string[] }>;
   /** The browser executable. Default: found automatically. */
   chrome?: string;
+  /** A folder `upload` attaches files from, by name only (PILOTFISH_UPLOAD_DIR). Default: none, and no uploads. */
+  uploadDir?: string;
   /** Further environment variables for the MCP (its settings: https://pilotfish.gai.ventures/docs/open-settings). */
   env?: Record<string, string>;
   /** How to start the MCP: the command and its arguments. Default: the installed package, else npx. */
@@ -92,6 +94,7 @@ const settingsEnv = (o: LocalOptions): Record<string, string> => ({
   ...(o.allowPrivate ? { PILOTFISH_ALLOW_PRIVATE: "1" } : {}),
   ...(o.secrets ? { PILOTFISH_SECRETS: JSON.stringify(o.secrets) } : {}),
   ...(o.chrome ? { PILOTFISH_CHROME: o.chrome } : {}),
+  ...(o.uploadDir ? { PILOTFISH_UPLOAD_DIR: o.uploadDir } : {}),
   ...(o.env ?? {}),
 });
 
@@ -153,6 +156,10 @@ export class LocalBrowser {
   }
   select(ref: string, values: string[], o: ActOpts = {}): Promise<ToolResult> {
     return this.call("browser_select", { ref, values, ...o });
+  }
+  /** Attach files from the `uploadDir` folder, by name (`["resume.pdf"]`, never a path), to a file input or the button that opens a file chooser. */
+  upload(ref: string, files: string[], o: ActOpts = {}): Promise<ToolResult> {
+    return this.call("browser_upload", { ref, files, ...o });
   }
   /** A key or shortcut: `Enter`, `Escape`, `Control+a`. */
   press(key: string, o: ActOpts = {}): Promise<ToolResult> {

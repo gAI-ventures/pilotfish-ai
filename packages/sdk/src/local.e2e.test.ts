@@ -2,7 +2,9 @@
 // repository's build (packages/mcp/dist/cli.js), or the installed package named by PILOTFISH_MCP_CLI.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { LocalBrowser, LocalToolError, type LocalQuestion } from "./local.js";
@@ -85,6 +87,44 @@ describe.skipIf(!E2E)("LocalBrowser (the open MCP over stdio)", () => {
       const r = await b.click(order!).catch((e: LocalToolError) => e.result);
       expect(r.text).toMatch(/confirm|approv|refus|irreversible/i);
       expect((await b.getText({ selector: "#out" })).text).not.toContain("Order placed");
+    } finally {
+      await b.close();
+    }
+  });
+});
+
+// upload: files from uploadDir (PILOTFISH_UPLOAD_DIR), by name, into a page's file input.
+describe.skipIf(!E2E)("LocalBrowser.upload (uploadDir)", () => {
+  let site: Server;
+  let origin: string;
+  let dir: string;
+  const PAGE = `<!doctype html><title>Apply</title><main><h1>Apply</h1><label for="cv">Resume file</label>
+<input type="file" id="cv" onchange="document.getElementById('out').textContent='Attached: '+[...this.files].map(f=>f.name).join(', ')">
+<p id="out">Attached: none</p></main>`;
+
+  beforeAll(async () => {
+    site = createServer((_req, res) => void (res.writeHead(200, { "content-type": "text/html" }), res.end(PAGE)));
+    await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
+    origin = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "pf-sdk-upload-")));
+    writeFileSync(join(dir, "resume.pdf"), "%PDF-1.4\n%%EOF\n");
+  });
+  afterAll(() => {
+    site?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("attaches a file by name; a path is refused", async () => {
+    const b = await LocalBrowser.start({ command: [process.execPath, cli], headless: true, allowPrivate: true, uploadDir: dir, ...(process.env["PILOTFISH_CHROME"] ? { chrome: process.env["PILOTFISH_CHROME"] } : {}) });
+    try {
+      expect((await b.tools()).map((t) => t.name)).toContain("browser_upload");
+      const nav = await b.navigate(`${origin}/`);
+      const input = /\[(e\d+)\]<input[^\n]*id="cv"/.exec(nav.text)?.[1] ?? /\[(e\d+)\][^\n]*Resume file/.exec(nav.text)?.[1];
+      expect(input, nav.text).toBeTruthy();
+      const refused = await b.upload(input!, ["../resume.pdf"]).catch((e: LocalToolError) => e.result);
+      expect(refused.text).toContain("Files you can upload: resume.pdf.");
+      const r = await b.upload(input!, ["resume.pdf"]);
+      expect(r.text).toContain("Attached: resume.pdf");
     } finally {
       await b.close();
     }
