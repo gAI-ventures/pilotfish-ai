@@ -95,6 +95,15 @@ export const SHELL_WAIT_MS = 8_000;
 export const SHELL_TEXT_CHARS = 300;
 /** A newly loaded page with no control at all and less text than this gets the "nothing to act on" note (`idlePageNote`). */
 export const IDLE_PAGE_TEXT_CHARS = SHELL_TEXT_CHARS;
+/** How long a page an action left blank is looked at again before it is said to have gone blank (`blankAfter`). */
+export const BLANK_RECHECK_MS = 1_500;
+/**
+ * Said when an action left the page it acted on blank (`blankAfter`): the same document, no text, control or picture
+ * left. 2 Dec, live: typing a date into a form's date picker unmounted the whole app; the reply said only "changed", the
+ * next step failed on a ref with "Refs: ." and the model spent a snapshot and a screenshot finding the page empty.
+ */
+export const BLANK_NOTE =
+  "(The page went blank after this action: the same page now shows no text, no control and no picture, so the page itself most likely failed under it (a script error) rather than moving on. Refs from before are gone. Load its address again to get the page back (what was typed into it may be lost), and do this step another way: repeated the same way, it is likely to break the page again.)";
 
 /** Steps before a leg's limit at which the model is told to finish with what it has. */
 export const WRAP_UP_STEPS = 3;
@@ -650,6 +659,8 @@ export interface ActFacts {
   invalid: string[];
   /** The page's own loading indicator was still showing when the action's wait ended. */
   stillLoading: boolean;
+  /** The action left the page it acted on blank (`BLANK_NOTE`): later steps' refs are gone with it. */
+  blank?: boolean;
   /** The receipt of the action's expectation, when one was given. */
   expect?: { status: ExpectStatus; line: string };
   /** The action's own receipt lines: Chose/Selected, field read-back. */
@@ -1481,6 +1492,30 @@ const SHOWN_TO_EYE_FN = `function shownToEye(el) {
   return true;
 }`;
 
+/**
+ * What the whole document draws, for `blankAfter`: the length of its rendered text, and whether any element of a real
+ * size shows a picture (an image, canvas, video, vector drawing, embedded frame or a background image). Only read when
+ * the capture showed nothing at all, so a page that went blank has few elements to look at.
+ */
+const DRAWN_JS = `(() => {
+  const b = document.body;
+  if (!b) return { text: 0, media: false };
+  const text = (b.innerText || "").trim().length;
+  const shown = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.width < 16 || r.height < 16) return false;
+    const s = getComputedStyle(e);
+    return s.visibility !== "hidden" && s.display !== "none" && Number(s.opacity) > 0;
+  };
+  let media = false;
+  const all = b.getElementsByTagName("*");
+  for (let i = 0; i < all.length && i < 3000 && !media; i++) {
+    const e = all[i];
+    if (/^(IMG|CANVAS|VIDEO|SVG|IFRAME|EMBED|OBJECT)$/i.test(e.tagName) ? shown(e) : getComputedStyle(e).backgroundImage !== "none" && shown(e)) media = true;
+  }
+  return { text, media };
+})()`;
+
 const EMPTY_RESULTS_JS = `(() => {
   ${SHOWN_TO_EYE_FN}
   const empty = new RegExp(${JSON.stringify(EMPTY_RESULTS_TEXT.source)}, "i");
@@ -1624,6 +1659,8 @@ interface ToolOutcome {
   answered?: { question: string; answer: string };
   /** The ActionError code of a failed action ("stale", "obscured"…). */
   code?: string;
+  /** The action left the page it acted on blank (`BLANK_NOTE`): the rest of the turn's batch would act on refs that are gone. */
+  blank?: boolean;
 }
 
 /** Put a text part before tool-result content (string or content blocks). */
@@ -2739,6 +2776,11 @@ export class Agent {
           skipped = "Skipped: a question earlier in this batch was not asked.";
         } else {
           consecutiveFailures = 0;
+        }
+        // An action that left the page blank: the calls after it would act on refs that are gone with it.
+        if (outcome.blank && !halted) {
+          halted = true;
+          skipped = "Skipped: an earlier action in this batch left the page blank (its result says what to do).";
         }
         if (outcome.done) {
           doneOutcome = outcome.done;
@@ -5854,7 +5896,8 @@ export class Agent {
     const seen = this.turnSnapshot ?? this.lastSnapshot!;
     const node = seen.byRef.get(ref) ?? (seen === this.lastSnapshot ? undefined : this.lastSnapshot!.byRef.get(ref));
     if (!node) {
-      throw new ActionError("not_found", `No element with ref ${ref} in the latest snapshot. Refs: ${[...this.lastSnapshot!.byRef.keys()].slice(0, 12).join(", ")}${this.lastSnapshot!.byRef.size > 12 ? ", …" : ""}. Use read_page or find to get current refs.`);
+      const refs = this.lastSnapshot!.byRef;
+      throw new ActionError("not_found", `No element with ref ${ref} in the latest snapshot. Refs: ${refs.size ? `${[...refs.keys()].slice(0, 12).join(", ")}${refs.size > 12 ? ", …" : ""}` : "none (the page shows nothing to act on now)"}. Use read_page or find to get current refs.`);
     }
     // Re-grounded against the snapshot the ref came from, so the fresh capture keeps every held ref's number.
     const from = seen.byRef.has(ref) ? seen : this.lastSnapshot!;
@@ -6011,6 +6054,16 @@ export class Agent {
       // A loaded page with nothing to act on (an interstitial that moves on by script, a shell): said, not waited for.
       const idle = legacy ? "" : this.idlePageNote(after);
       if (idle) tabNotes.push(idle);
+    }
+    // An action that left the page it acted on blank (the same document, nothing drawn): said, and the batch stops.
+    let wentBlank = false;
+    if (settle === true && this.page === actedOn && !this.page.closed) {
+      const blank = await this.blankAfter(before, after).catch(() => null);
+      if (blank?.snap) after = blank.snap;
+      if (blank?.blank) {
+        wentBlank = true;
+        tabNotes.push(BLANK_NOTE);
+      }
     }
     if (this.opts.awaitLoading && settle === true) {
       // An indicator that outlived a whole wait on this site (a spinner that never stops, kept across its filter and
@@ -6186,6 +6239,7 @@ export class Agent {
         failedWrites: (evidence.writes ?? []).filter((w) => !w.ok).map((w) => this.secrets.scrub(`${w.method} ${urlPath(w.url)} ${w.failed ? `FAILED (${clip(w.failed, 40)})` : w.status ? String(w.status) : "no response"}`)),
         invalid: [...after.byRef.entries()].filter(([, n]) => n.invalid).map(([r]) => r).slice(0, 5),
         stillLoading: this.loadingStuck,
+        ...(wentBlank ? { blank: true } : {}),
         ...(expectReceipt ? { expect: { status: expectReceipt.status, line: this.secrets.scrub(expectReceipt.line) } } : {}),
         receipt: [...(/^(Chose|Selected)\b/.test(extraNow) ? [extraNow] : []), ...receiptLines].map((l) => this.secrets.scrub(l)),
       };
@@ -6252,7 +6306,33 @@ export class Agent {
       );
     else if (skip) parts.push("(No page snapshot, as asked.)");
     lap("render");
-    return { isError: false, summary: `${label}: ${evidence.changed ? "changed" : "no change"}${this.downloadLog ? `; ${this.downloadLog}` : ""}`, content: this.secrets.scrub(parts.join("\n\n")), evidence, snapshot, timings };
+    return { isError: false, summary: `${label}: ${evidence.changed ? "changed" : "no change"}${wentBlank ? "; the page went blank" : ""}${this.downloadLog ? `; ${this.downloadLog}` : ""}`, content: this.secrets.scrub(parts.join("\n\n")), evidence, snapshot, timings, ...(wentBlank ? { blank: true } : {}) };
+  }
+
+  /**
+   * Whether the action left the page it acted on blank: a page that had controls now draws nothing at all on the same
+   * document (no text, no control, no picture, a canvas or frame included), still so after `BLANK_RECHECK_MS`. A
+   * redraw that fills the page meanwhile gives its fresh capture instead (`snap`); a page that loads another document,
+   * shows any text (a thank-you line, an error message the model can read) or draws anything is never blank.
+   */
+  private async blankAfter(before: Snapshot, after: Snapshot): Promise<{ blank?: true; snap?: Snapshot } | null> {
+    const controls = (s: Snapshot) => s.nodes.some((n) => n.nodeType === 1 && n.interactive);
+    if (!controls(before) || controls(after) || after.document !== before.document) return null;
+    if (pageText(after, { maxChars: 40 }).trim()) return null;
+    const doc = this.page.lastDocumentAt;
+    const drawn = async (): Promise<boolean | null> => {
+      const d = await this.page.main.evaluate<{ text: number; media: boolean }>(DRAWN_JS, { timeoutMs: 1_000 }).catch(() => null);
+      return d ? d.text > 0 || d.media : null;
+    };
+    if ((await drawn()) !== false) return null;
+    for (const until = Date.now() + BLANK_RECHECK_MS; Date.now() < until; ) {
+      await sleep(250);
+      if (this.page.closed) return null;
+      const now = await drawn();
+      if (now === null) return null;
+      if (now || this.page.lastDocumentAt !== doc) return { snap: await captureSnapshot(this.page, { viewportBand: 1, previous: before }) };
+    }
+    return { blank: true };
   }
 
   /**

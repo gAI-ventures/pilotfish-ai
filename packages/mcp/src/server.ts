@@ -591,7 +591,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
         ];
   /** Why a batch stops after a step that succeeded (actionReceipts facts), or null. */
   const stopFor = (f: ActOutcome["facts"]): string | null =>
-    !f ? null : f.dialogs.length ? "it raised a dialog" : f.newTab ? `it opened a new tab (${f.newTab})` : f.failedWrites.length ? "the server did not accept or answer a write" : f.stillLoading ? "the page was still loading (later steps would act on a page still changing)" : null;
+    !f ? null : f.blank ? "the page went blank (later steps' refs are gone with it)" : f.dialogs.length ? "it raised a dialog" : f.newTab ? `it opened a new tab (${f.newTab})` : f.failedWrites.length ? "the server did not accept or answer a write" : f.stillLoading ? "the page was still loading (later steps would act on a page still changing)" : null;
 
   /** Timings split into the top-level laps (sequential: may be added) and sub-timings inside them (never added to them). */
   const splitPhases = (t: Record<string, number>): { phases: Record<string, number>; subPhases: Record<string, number> } => {
@@ -1028,7 +1028,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     {
       title: "Several actions in one call",
       description:
-        `Up to ${MAX_BATCH_STEPS} steps in order in one call, e.g. fill a form's fields and submit it; each gets the same checks as its own tool. Stops at the first that fails, after one that moves the page to another address (later refs would belong to the old page), and after one that raised a dialog, opened a new tab, had a server write refused or unanswered, left the page still loading, or left a check or sign-in on the page. Returns a line per step with what each earlier step did that must not be lost (dialogs, tab, refused writes, invalid fields, choices, field read-back), then the evidence and visible screen after the last one run (snapshot:false: the evidence only).`,
+        `Up to ${MAX_BATCH_STEPS} steps in order in one call, e.g. fill a form's fields and submit it; each gets the same checks as its own tool. Stops at the first that fails, after one that moves the page to another address (later refs would belong to the old page), and after one that raised a dialog, opened a new tab, had a server write refused or unanswered, left the page still loading or blank, or left a check or sign-in on the page. Returns a line per step with what each earlier step did that must not be lost (dialogs, tab, refused writes, invalid fields, choices, field read-back), then the evidence and visible screen after the last one run (snapshot:false: the evidence only).`,
       inputSchema: Inputs.browser_actions,
       annotations: acting,
     },

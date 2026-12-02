@@ -369,6 +369,16 @@ ${LONGFORM_FIELDS.map((n) => `<label>${n} <input name="${n.toLowerCase()}"></lab
 <label><input type="checkbox" name="terms" value="yes"> I agree</label><br>
 <button type="submit">Continue</button></form><pre id="sent"></pre></body></html>`;
 
+/** A form drawn by script whose date field, given letters, empties the app (after=blank) or leaves a line of text (after=thanks). */
+const BREAKS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>Breaks</title></head><body><div id="root"></div><script>
+const mode = new URLSearchParams(location.search).get("after");
+const root = document.getElementById("root");
+root.innerHTML = '<h1>Sign up</h1><label>First name <input aria-label="First name"></label> <label>Date of birth <input id="dob" aria-label="Date of birth"></label> <label>Last name <input aria-label="Last name"></label>';
+document.getElementById("dob").addEventListener("input", function (e) {
+  if (/[a-z]/i.test(e.target.value)) root.innerHTML = mode === "blank" ? "" : "<p>Thank you, we have your details.</p>";
+});
+</script></body></html>`;
+
 const textOf = (r: unknown): string =>((r as CallToolResult).content ?? []).map((c) => (c.type === "text" ? c.text : `[${c.type}]`)).join("\n");
 
 async function connect(pf: PilotfishMcp, capabilities: ConstructorParameters<typeof Client>[1] = {}): Promise<Client> {
@@ -421,6 +431,7 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
       if (u.startsWith("/scope1")) return void res.end(scopeHtml(false));
       if (u.startsWith("/reground")) return void res.end(regroundHtml(new URL(u, "http://x").searchParams.get("mode") ?? "reorder"));
       if (u.startsWith("/longform")) return void res.end(LONGFORM_HTML);
+      if (u.startsWith("/breaks")) return void res.end(BREAKS_HTML);
       res.end(u.startsWith("/tablag") ? TABSORT_HTML : u.startsWith("/waitq") ? WAITQ_HTML : u.startsWith("/aria-hidden") ? ARIA_HIDDEN_HTML : u.startsWith("/folded") ? FOLDED_HTML : u.startsWith("/longtext") ? LONGTEXT_HTML : u.startsWith("/pick") ? PICK_HTML : u.startsWith("/quiet") ? QUIET_HTML : u.startsWith("/widget") ? WIDGET_HTML : u.startsWith("/suggest") ? SUGGEST_HTML : u.startsWith("/fares") ? FARES_HTML : u.startsWith("/sort") ? SORT_HTML : u.startsWith("/loading") ? LOADING_HTML : u.startsWith("/spinner") ? SPINNER_HTML : u.startsWith("/otp") ? OTP_HTML : u.startsWith("/results") ? RESULTS_HTML : u.startsWith("/signin") ? SIGNIN_HTML : u.startsWith("/robot") ? ROBOT_HTML : u.startsWith("/blocked") ? BLOCKED_HTML : HOME_HTML);
     });
     await new Promise<void>((r) => site.listen(0, "127.0.0.1", () => r()));
@@ -1112,6 +1123,36 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
       expect(textOf(out)).toMatch(/^14\. /m);
       const sent = JSON.parse(textOf(await c.callTool({ name: "browser_query", arguments: { expression: "document.getElementById('sent').textContent" } })).split("\n")[0]!) as Record<string, string>;
       expect(sent).toEqual({ ...Object.fromEntries(LONGFORM_FIELDS.map((n) => [n.toLowerCase(), `${n} value`])), terms: "yes" });
+    } finally {
+      await c.close();
+      await own.close();
+    }
+  }, 90_000);
+
+  it("a browser_actions step that leaves the page blank stops the batch there and says so; a line of text left in its place does not", async () => {
+    // 2 Dec: typing a date into a form's date picker unmounted the app; the step said "changed", the next failed with "Refs: .".
+    const { own, c } = await freshClient();
+    try {
+      const run = async (after: string) => {
+        const nav = textOf(await c.callTool({ name: "browser_navigate", arguments: { url: `${origin}/breaks?after=${after}` } }));
+        const ref = (n: string) => new RegExp(`\\[(e\\d+)\\]<input[^\\n]*${n}`).exec(nav)![1]!;
+        const actions = [
+          { action: "type", ref: ref("First name"), text: "Asha" },
+          { action: "type", ref: ref("Date of birth"), text: "15 Aug 1995" },
+          { action: "type", ref: ref("Last name"), text: "Rao" },
+        ];
+        return c.callTool({ name: "browser_actions", arguments: { actions } });
+      };
+      const blank = await run("blank");
+      const t = textOf(blank);
+      expect(blank.isError, t).toBeFalsy();
+      expect(t).toMatch(/^2\. type e\d+: changed; the page went blank$/m);
+      expect(t).toContain("Stopped after step 2: the page went blank (later steps' refs are gone with it); steps 3-3 were not run.");
+      expect(t).toContain("(The page went blank after this action:");
+      expect(t).not.toMatch(/^3\. /m);
+      const thanks = textOf(await run("thanks"));
+      expect(thanks).not.toContain("went blank");
+      expect(thanks).toMatch(/^3\. FAILED /m);
     } finally {
       await c.close();
       await own.close();
