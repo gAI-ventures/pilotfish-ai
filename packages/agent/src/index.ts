@@ -22,6 +22,7 @@ export {
   looksLikePhone,
   parseSignInAsk,
   readSignIn,
+  SIGN_IN_HOW_CHOICES,
   SIGN_IN_WAY_WORDS,
   SIGN_IN_WAYS,
   signInAnswerProblem,

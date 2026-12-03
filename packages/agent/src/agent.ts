@@ -907,8 +907,11 @@ export type StepEvent =
        * per visit.
        */
       docStatus?: number;
-      /** A sign-in the run was left to go on past: the ways its page offers (`readSignIn`), never its words. */
-      signIn?: { ways: SignInWay[]; providers: string[] };
+      /**
+       * A sign-in the run was left to go on past: the ways its page offers (`readSignIn`), never its words; none read,
+       * its own sign-in buttons (`choices`, scrubbed), for the form under the result to offer.
+       */
+      signIn?: { ways: SignInWay[]; providers: string[]; choices?: string[] };
     }
   | { type: "action"; name: ToolName; input: Record<string, unknown>; target?: TargetDesc; urlBefore: string; urlAfter: string; evidence?: ActionEvidence }
   /** A site answered the same failure message `times` times after reloads or redone steps; the model was told to stop retrying it. */
@@ -7447,7 +7450,7 @@ export class Agent {
       // question says what the site showed so far, which the card in the chat shows beside the form.
       // The ways it offers go with the event: the sign-in form under the run's result shows those (`signInHint`).
       const seen = readSignIn(cur.nodes);
-      this.opts.onStep?.({ type: "interruption", category: c.category, vendor: c.vendor, needs: c.needs, handled: "left_to_model", host, signals: c.signals.slice(0, 8), ...(before.response?.status ? { docStatus: before.response.status } : {}), signIn: { ways: seen.ways, providers: seen.providers } });
+      this.opts.onStep?.({ type: "interruption", category: c.category, vendor: c.vendor, needs: c.needs, handled: "left_to_model", host, signals: c.signals.slice(0, 8), ...(before.response?.status ? { docStatus: before.response.status } : {}), signIn: { ways: seen.ways, providers: seen.providers, ...(seen.choices?.length ? { choices: seen.choices.map((x) => this.secrets.scrub(x)) } : {}) } });
       return {
         note:
           `This page asks to sign in on ${host}, and no credentials are available. First try to go on without an account: close the prompt (its close button, Escape), continue as guest, scroll past it, or use the site's public pages (guest order lookup, tracking, browsing). If that shows any of what the task asks, go on, and say in your result how far ${host} let you go before it asked to sign in (what it showed, after how many items or pages): the person can then sign in to get the rest. ` +
@@ -8616,7 +8619,7 @@ export class Agent {
     // What the sign-in offers, read from this one document (nothing when it could not be read: the person is then
     // asked how they sign in, never shown a guessed form). The page's words are scrubbed like anything else of it.
     const seen = kind === "login" ? readSignIn(nodes) : null;
-    let signIn: SignInSeen | null = seen ? { ways: seen.ways, providers: seen.providers, ...(seen.pageWords ? { pageWords: this.secrets.scrub(seen.pageWords) } : {}) } : null;
+    let signIn: SignInSeen | null = seen ? { ways: seen.ways, providers: seen.providers, ...(seen.pageWords ? { pageWords: this.secrets.scrub(seen.pageWords) } : {}), ...(seen.choices?.length ? { choices: seen.choices.map((c) => this.secrets.scrub(c)) } : {}) } : null;
     // Nothing of the sign-in read on this page (its form not drawn yet, a page in between), but runs before saw how the
     // site signs in: that way's form, not a box asking the person how they sign in. 1 Dec, a real run: the site's notes
     // said "a phone number, then a code by text", the page was read as nothing, the person was asked "How do you sign

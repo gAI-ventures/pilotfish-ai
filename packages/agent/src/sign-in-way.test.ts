@@ -77,6 +77,34 @@ describe("what a sign-in page offers (readSignIn)", () => {
     const r = readSignIn([heading("Members area"), button("Sign in"), { ...input({ type: "password" }), visible: false }, input({ type: "hidden", name: "phone" }), input({ type: "checkbox" }, "Remember my phone")]);
     expect([r.ways, r.providers, r.codeStep]).toEqual([[], [], false]);
     expect(r.pageWords).toBe("Members area · Sign in");
+    // A bare "Sign in" names no way: nothing to offer as a choice.
+    expect(r.choices).toBeUndefined();
+  });
+
+  it("an unclear page's own sign-in buttons that name a way in are offered as choices; never a bare one, sign-up or recovery", () => {
+    const r = readSignIn([
+      heading("Partner portal"),
+      button("Partner login"),
+      button("Employee login", "link"),
+      button("Sign in"),
+      button("Log in now"),
+      button("Forgot your password?", "link"),
+      button("Create an account", "link"),
+      button("Privacy policy", "link"),
+      button("Shop the sale"),
+      button("partner login"),
+      button(`Member login ${"x".repeat(60)}`),
+    ]);
+    expect([r.ways, r.providers]).toEqual([[], []]);
+    expect(r.choices).toEqual(["Partner login", "Employee login"]);
+    // At most six.
+    expect(readSignIn(Array.from({ length: 9 }, (_, i) => button(`Region ${i + 1} login`))).choices).toHaveLength(6);
+  });
+
+  it("no choices once a way, a provider or the code step is read: the form, or the code box, is the question", () => {
+    expect(readSignIn([input({ type: "tel" }, "Mobile number"), button("Partner login")]).choices).toBeUndefined();
+    expect(readSignIn([button("Continue with Google"), button("Partner login")]).choices).toBeUndefined();
+    expect(readSignIn([input({ autocomplete: "one-time-code" }, "Code"), button("Member login")]).choices).toBeUndefined();
   });
 });
 
@@ -91,6 +119,15 @@ describe("the sign-in question's field (signInAsk)", () => {
     expect(signInAsk({ ways: ["identifier_first"], providers: [] }, "phone")).toEqual({ ways: ["identifier_first"], providers: [], opensOn: "identifier_first" });
     // Providers only: nothing to open a form on.
     expect(signInAsk({ ways: [], providers: ["Google"] }, "password")).toEqual({ ways: [], providers: ["Google"], asked: "password" });
+  });
+
+  it("keeps the page's choices only when nothing else was read, each once, at most six of up to 60 characters", () => {
+    expect(signInAsk({ ways: [], providers: [], choices: ["Partner login", "Partner login", " Employee  login "] })).toEqual({ ways: [], providers: [], choices: ["Partner login", "Employee login"] });
+    expect(signInAsk({ ways: ["password"], providers: [], choices: ["Partner login"] })).not.toHaveProperty("choices");
+    expect(signInAsk({ ways: [], providers: [], choices: ["x".repeat(61)] })).not.toHaveProperty("choices");
+    expect(parseSignInAsk({ ways: [], providers: [], choices: ["Partner login"] })).toEqual({ ways: [], providers: [], choices: ["Partner login"] });
+    expect(parseSignInAsk({ ways: [], providers: [], choices: Array.from({ length: 7 }, (_, i) => `Login ${i}`) })).toBeNull();
+    expect(parseSignInAsk({ ways: [], providers: [], choices: ["x".repeat(61)] })).toBeNull();
   });
 
   it("drops what is not a way, and repeats", () => {
@@ -122,7 +159,9 @@ describe("the sign-in question's field (signInAsk)", () => {
     expect(signInWaysText({ ways: ["password", "phone_code"], providers: ["Google"] })).toBe("a password (with an email, phone or username); a phone number and a code sent by text; or Google (your Google account's email and password, or in the browser)");
     expect(signInWaysText({ ways: [], providers: ["Truecaller"] })).toBe("Truecaller, in the browser");
     expect(signInWaysText({ ways: [], providers: [] })).toBe("");
-    expect(signInHowQuestion("food.example", { ways: [], providers: [], pageWords: "Login · Continue" })).toMatch(/^How do you sign in to food.example\? .*it shows: "Login · Continue".*Never a password or code here\.$/);
+    expect(signInHowQuestion("food.example", { ways: [], providers: [], pageWords: "Login · Continue" })).toMatch(/^How do you sign in to food.example\? .*it shows: "Login · Continue".*for example "email and password".*Never a password or code here\.$/);
+    // The page's own sign-in buttons, when it named some, are what the question offers.
+    expect(signInHowQuestion("b2b.example", { ways: [], providers: [], choices: ["Partner login", "Employee login"] })).toContain(`Say how, one of the page's own ways ("Partner login", "Employee login") or in your own words, or sign in yourself in the browser.`);
   });
 
   it("the person's words for how they sign in never carry a secret", () => {

@@ -54,7 +54,8 @@ if (waiting.question) {
 
 // A sign-in question names the ways the site's page offers, read from the live page: show those and no others.
 const signIn = signInOf(waiting.question);   // import { signInOf } from "@gaiventures/pilotfish"
-if (signIn?.unclear) await pf.tasks.answer(t.id, waiting.question!.id, { type: "text", text: "a code to my phone" });  // how they sign in, never a password
+// Unclear: how they sign in, never a password. `choices` are the page's own sign-in buttons ("Partner login"), when it has some.
+if (signIn?.unclear) await pf.tasks.answer(t.id, waiting.question!.id, { type: "text", text: signIn.choices?.[0] ?? "a code to my phone" });
 else if (signIn) console.log(signIn.ways, signIn.providers, signIn.opensOn);  // e.g. ["phone_code", "password"], ["Google"], "phone_code"
 
 const next = await pf.tasks.followUp(t.id, "now add a note: window seat");  // same browser, same sign-ins

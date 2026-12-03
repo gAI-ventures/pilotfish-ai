@@ -59,6 +59,12 @@ def sign_in_of(question: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]
         out["asked"] = asked
     if isinstance(s.get("pageWords"), str) and s["pageWords"]:
         out["pageWords"] = s["pageWords"]
+    choices: List[str] = []
+    for c in s.get("choices") if isinstance(s.get("choices"), list) else []:
+        if isinstance(c, str) and c.strip() and c not in choices:
+            choices.append(c)
+    if choices:
+        out["choices"] = choices
     out["unclear"] = not ways and not providers
     return out
 

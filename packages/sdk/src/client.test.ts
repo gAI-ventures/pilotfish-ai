@@ -186,6 +186,8 @@ describe("a sign-in question's ways (signInOf)", () => {
     expect(signInOf(q({ ways: ["password", "magic_wand", "password"], providers: ["Apple", ""], opensOn: "phone_code", asked: "password" }))).toEqual({ ways: ["password"], providers: ["Apple"], unclear: false });
     expect(signInOf(q({ ways: ["passkey"], providers: [], opensOn: "passkey", asked: "email_code" }))).toEqual({ ways: ["passkey"], providers: [], asked: "email_code", unclear: false });
     expect(signInOf(q({ ways: [], providers: [], pageWords: "Members area" }))).toEqual({ ways: [], providers: [], pageWords: "Members area", unclear: true });
+    // The page's own sign-in buttons, offered as answers when nothing else was read: strings only, each once.
+    expect(signInOf(q({ ways: [], providers: [], choices: ["Partner login", "Partner login", 3, " "] }))).toEqual({ ways: [], providers: [], choices: ["Partner login"], unclear: true });
     expect(signInOf(q("password"))).toBeNull();
     expect(signInOf({ id: "q2", category: "captcha", signIn: { ways: ["password"], providers: [] } })).toBeNull();
     expect(signInOf(null)).toBeNull();

@@ -107,6 +107,8 @@ export interface SignInAsk {
   asked?: SignInWay;
   /** The page's own words for its sign-in. */
   pageWords?: string;
+  /** When nothing could be read: the page's own sign-in buttons ("Sign in with SSO"), each an answer in words. */
+  choices?: string[];
 }
 
 /** A question a task is waiting on (status `needs_input`). Codes and passwords are answered on `answerUrl`, never here. */
@@ -144,7 +146,8 @@ export function signInOf(q: Question | null | undefined): (SignInAsk & { unclear
   const opensOn = known(o["opensOn"]) && ways.includes(o["opensOn"]) && o["opensOn"] !== "passkey" ? o["opensOn"] : undefined;
   const asked = known(o["asked"]) && !ways.includes(o["asked"]) ? o["asked"] : undefined;
   const pageWords = typeof o["pageWords"] === "string" ? o["pageWords"] : undefined;
-  return { ways, providers, ...(opensOn ? { opensOn } : {}), ...(asked ? { asked } : {}), ...(pageWords ? { pageWords } : {}), unclear: !ways.length && !providers.length };
+  const choices = Array.isArray(o["choices"]) ? [...new Set(o["choices"].filter((c): c is string => typeof c === "string" && c.trim() !== ""))] : [];
+  return { ways, providers, ...(opensOn ? { opensOn } : {}), ...(asked ? { asked } : {}), ...(pageWords ? { pageWords } : {}), ...(choices.length ? { choices } : {}), unclear: !ways.length && !providers.length };
 }
 
 /** What a finished task found. */

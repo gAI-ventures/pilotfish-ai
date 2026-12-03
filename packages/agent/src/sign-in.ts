@@ -25,6 +25,11 @@ export interface SignInSeen {
   providers: string[];
   /** The page's own words for its sign-in (headings, field labels, buttons), for the question when no way could be read. */
   pageWords?: string;
+  /**
+   * When no way or provider could be read: the page's own sign-in buttons and links, as it names them ("Sign in with
+   * SSO", "Continue to your workspace"), offered as answers to "how do you sign in" beside the person's own words.
+   */
+  choices?: string[];
 }
 
 /** The sign-in question's one field (`JobQuestion.signIn`): what every surface shows, and the only ways an answer may take. */
@@ -67,6 +72,11 @@ const SSO = /\b(single sign[- ]on|sso)\b/i;
 const SENDS_CODE = /\b(we['’]ll|we will|we) (e-?mail|text|sms|send)( you)?\b[^.!?\n]{0,30}\b(code|otp|link|one[- ]time password)\b|\bmagic link\b|\b(one[- ]time|verification|log ?in|login|sign[- ]?in) (code|link)\b|\bone[- ]time password\b|\botp\b/i;
 /** Words about a forgotten password, which do not make a page a code sign-in ("we'll email you a reset link"). */
 const RECOVERY = /\b(forgot|forgotten|reset|recover|trouble)\b/i;
+/** A control that names a way into an account ("Sign in with SSO", "Member login", "Use a security key"). */
+const CHOICE_WORDS = /\b(sign ?in|log ?in|login|sso|single sign[- ]on|saml|workspace|account|member|otp|one[- ]time|code|password|pass ?key|security key|badge|employee|staff|partner|portal)\b/i;
+/** A bare sign-in button that names no way ("Sign in", "Log in now"), or one about signing up or a forgotten password. */
+const NOT_A_CHOICE = /^(sign ?in|log ?in|login|continue|next|submit|go|ok)( now| here| to continue)?[.!…]*$|\b(sign ?up|register|create (an |a |your )?(new )?account|forgot|forgotten|reset|recover|trouble|privacy|terms|cookie|help)\b/i;
+const MAX_CHOICES = 6;
 const SKIP_INPUT = new Set(["hidden", "checkbox", "radio", "submit", "button", "image", "file", "reset", "range", "color", "search", "date", "datetime-local", "month", "week", "time"]);
 
 type Field = "password" | "phone" | "email" | "either" | "user" | "code";
@@ -198,7 +208,8 @@ export function asksForCode(n: SignInNode): boolean {
  * first with the rest on the next page; a field for "email or phone" takes both codes when the page says it sends one.
  * Buttons and tabs add the ways they switch to ("Login with OTP", "Email me a link", "Use password", a passkey) and
  * providers ("Continue with Google"). `codeStep`: the page asks for a code and shows no sign-in field (the code was
- * sent): its question is the code's. `ways` is empty when none could be read; `pageWords` are the page's own words.
+ * sent): its question is the code's. `ways` is empty when none could be read; `pageWords` are the page's own words,
+ * and `choices` (then only) its own sign-in buttons that name a way in ("Sign in with SSO"), never a bare "Sign in".
  */
 export function readSignIn(all: Iterable<SignInNode>): SignInSeen & { codeStep: boolean } {
   const shown = [...all].filter((n) => n.visible !== false && !n.folded);
@@ -213,6 +224,7 @@ export function readSignIn(all: Iterable<SignInNode>): SignInSeen & { codeStep: 
   const fields: Array<{ f: Field; i: number }> = [];
   const texts: string[] = [];
   const words: string[] = [];
+  const choices: string[] = [];
   const word = (t: string | undefined) => {
     const s = (t ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
     if (s && !words.includes(s)) words.push(s);
@@ -237,6 +249,7 @@ export function readSignIn(all: Iterable<SignInNode>): SignInSeen & { codeStep: 
     const p = found && !profileLink(n, found, name) ? found : null;
     if (p && !providers.includes(p)) providers.push(p);
     if (p || PHONE_SWITCH.test(name) || EMAIL_CODE_SWITCH.test(name) || EMAIL_SWITCH.test(name) || PASSWORD_SWITCH.test(name) || /\b(sign ?in|log ?in|login|continue|next|otp|code)\b/i.test(name)) word(name);
+    if (!p && name.length <= 60 && CHOICE_WORDS.test(name) && !NOT_A_CHOICE.test(name) && !choices.some((c) => c.toLowerCase() === name.toLowerCase())) choices.push(name);
   });
   // Said of signing in, not of a forgotten password.
   const said = texts.join("\n").split(/(?<=[.!?\n])/).filter((s) => !RECOVERY.test(s)).join(" ");
@@ -268,7 +281,9 @@ export function readSignIn(all: Iterable<SignInNode>): SignInSeen & { codeStep: 
   // for the code the site sent (24 Nov: a code dialog whose field was drawn over got a sign-in card, not a code box).
   const codeStep = !pw && !ids.length && (fields.some((x) => x.f === "code") || (!fields.length && nodes.some(asksForCode)));
   const pageWords = words.join(" · ").slice(0, 200);
-  return { ways, providers: providers.slice(0, 8), ...(pageWords ? { pageWords } : {}), codeStep };
+  // Offered only when nothing else could be read: a way or provider read is what the form shows.
+  const offer = !ways.length && !providers.length && !codeStep ? choices.slice(0, MAX_CHOICES) : [];
+  return { ways, providers: providers.slice(0, 8), ...(pageWords ? { pageWords } : {}), ...(offer.length ? { choices: offer } : {}), codeStep };
 }
 
 /** How the person asked to sign in: a phone number and a texted code, an email and a code, or a password. */
@@ -402,6 +417,7 @@ export const SignInAskSchema = z
     opensOn: WAY.optional(),
     asked: WAY.optional(),
     pageWords: z.string().max(300).optional(),
+    choices: z.array(z.string().trim().min(1).max(60)).max(MAX_CHOICES).optional(),
   })
   .strict()
   .refine((a) => new Set(a.ways).size === a.ways.length && new Set(a.providers).size === a.providers.length, { message: "each way and provider once" })
@@ -413,7 +429,7 @@ export function parseSignInAsk(x: unknown): SignInAsk | null {
   const r = SignInAskSchema.safeParse(x);
   if (!r.success) return null;
   const a = r.data;
-  return { ways: a.ways, providers: a.providers, ...(a.opensOn ? { opensOn: a.opensOn } : {}), ...(a.asked ? { asked: a.asked } : {}), ...(a.pageWords ? { pageWords: a.pageWords } : {}) };
+  return { ways: a.ways, providers: a.providers, ...(a.opensOn ? { opensOn: a.opensOn } : {}), ...(a.asked ? { asked: a.asked } : {}), ...(a.pageWords ? { pageWords: a.pageWords } : {}), ...(a.choices?.length ? { choices: a.choices } : {}) };
 }
 
 /** The ways a preference may open on, best first: a page that takes the email, phone or username first takes any. */
@@ -433,10 +449,11 @@ export function signInAsk(seen: Partial<SignInSeen> | null | undefined, prefers?
   const ways = [...new Set((seen?.ways ?? []).filter((w): w is SignInWay => (SIGN_IN_WAYS as readonly string[]).includes(w)))];
   const providers = [...new Set((seen?.providers ?? []).map((p) => String(p).replace(/\s+/g, " ").trim().slice(0, 40)).filter(Boolean))].slice(0, 8);
   const pageWords = (seen?.pageWords ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+  const choices = ways.length || providers.length ? [] : [...new Set((seen?.choices ?? []).map((c) => String(c).replace(/\s+/g, " ").trim()).filter((c) => c && c.length <= 60))].slice(0, MAX_CHOICES);
   const want = prefers ? PREFERRED[prefers].find((w) => ways.includes(w)) : undefined;
   const opensOn = want ?? ways.find((w) => FORM_WAYS.includes(w));
   const asked = prefers && !want && !ways.includes(PREFERENCE_WAY[prefers]) ? PREFERENCE_WAY[prefers] : undefined;
-  return { ways, providers, ...(opensOn ? { opensOn } : {}), ...(asked ? { asked } : {}), ...(pageWords ? { pageWords } : {}) };
+  return { ways, providers, ...(opensOn ? { opensOn } : {}), ...(asked ? { asked } : {}), ...(pageWords ? { pageWords } : {}), ...(choices.length ? { choices } : {}) };
 }
 
 /** Nothing of the sign-in could be read: the question asks how the person signs in, with the page's words. */
@@ -481,9 +498,13 @@ export function signInWaysText(a: SignInSeen): string {
   return parts.length <= 1 ? (parts[0] ?? "") : `${parts.slice(0, -1).join("; ")}; or ${parts[parts.length - 1]}`;
 }
 
+/** The common ways offered to pick from when the page names none of its own (`choices`), each an answer in words. */
+export const SIGN_IN_HOW_CHOICES = ["Email and password", "Phone number and a code", "Email and a code", "Google account"] as const;
+
 /** The question when nothing of a sign-in could be read: how does the person sign in here, with the page's own words. */
 export function signInHowQuestion(site: string, a: SignInSeen): string {
-  return `How do you sign in to ${site}? pilotfish could not tell from the page${a.pageWords ? ` (it shows: "${a.pageWords}")` : ""}. Say how, for example "email and password", "a code to my phone" or "Google", or sign in yourself in the browser. Never a password or code here.`;
+  const say = a.choices?.length ? `one of the page's own ways (${a.choices.map((c) => `"${c}"`).join(", ")}) or in your own words` : `for example "email and password", "a code to my phone" or "Google"`;
+  return `How do you sign in to ${site}? pilotfish could not tell from the page${a.pageWords ? ` (it shows: "${a.pageWords}")` : ""}. Say how, ${say}, or sign in yourself in the browser. Never a password or code here.`;
 }
 
 /**

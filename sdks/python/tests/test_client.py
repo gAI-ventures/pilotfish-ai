@@ -541,6 +541,8 @@ def test_sign_in_of_checks_the_field_as_the_typescript_sdk_does() -> None:
     assert pilotfish.sign_in_of(q({"ways": ["password", "magic_wand", "password"], "providers": ["Apple", ""], "opensOn": "phone_code", "asked": "password"})) == {"ways": ["password"], "providers": ["Apple"], "unclear": False}
     assert pilotfish.sign_in_of(q({"ways": ["passkey"], "providers": [], "opensOn": "passkey", "asked": "email_code"})) == {"ways": ["passkey"], "providers": [], "asked": "email_code", "unclear": False}
     assert pilotfish.sign_in_of(q({"ways": [], "providers": [], "pageWords": "Members area"})) == {"ways": [], "providers": [], "pageWords": "Members area", "unclear": True}
+    # The page's own sign-in buttons, offered as answers when nothing else was read: strings only, each once.
+    assert pilotfish.sign_in_of(q({"ways": [], "providers": [], "choices": ["Partner login", "Partner login", 3, " "]})) == {"ways": [], "providers": [], "choices": ["Partner login"], "unclear": True}
     assert pilotfish.sign_in_of(q("password")) is None
     assert pilotfish.sign_in_of({"id": "q2", "category": "captcha", "signIn": {"ways": ["password"], "providers": []}}) is None
     assert pilotfish.sign_in_of(None) is None

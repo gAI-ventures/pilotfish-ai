@@ -86,6 +86,8 @@ class SignInAsk(TypedDict, total=False):
     asked: SignInWay
     #: The page's own words for its sign-in.
     pageWords: str
+    #: When nothing could be read: the page's own sign-in buttons ("Sign in with SSO"), each an answer in words.
+    choices: List[str]
 
 
 class Question(TypedDict, total=False):
