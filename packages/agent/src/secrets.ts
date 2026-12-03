@@ -202,6 +202,19 @@ export class SecretBroker {
     return out;
   }
 
+  /**
+   * The names of the placeholders in `text` that stand for a value this broker masks (a held, expired or retired
+   * secret's, a typed form's, an authenticator code's), each once, in order of appearance: what a page showed there is
+   * that value, hidden. A `{{word}}` it never masks as (a site's own template left unfilled) is not one.
+   */
+  maskedNames(text: string): string[] {
+    const known = new Set<string>([...this.secrets.keys(), ...this.retired.values(), ...this.typedForms.values()]);
+    if (this.issued.size) known.add("totp_code");
+    const out: string[] = [];
+    for (const m of text.matchAll(/\{\{([^{}\s]+)\}\}/g)) if (known.has(m[1]!) && !out.includes(m[1]!)) out.push(m[1]!);
+    return out;
+  }
+
   names(): string[] {
     this.expire();
     return [...this.secrets.keys()];

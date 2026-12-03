@@ -14,6 +14,19 @@ describe("totp", () => {
 });
 
 describe("SecretBroker", () => {
+  it("names the placeholders in a text that stand for values it masks, never a site's own template left unfilled (4 Dec)", () => {
+    const b = new SecretBroker({ "provider.test.entered_username": { value: "asha.rao@mail.test", allowedHosts: ["provider.test"] } });
+    b.addEphemeral("provider.test.code", "482913", ["provider.test"]);
+    // A second code retires the first: both stay masked under the name.
+    b.addEphemeral("provider.test.code", "771204", ["provider.test"]);
+    const shown = b.scrub("Asha Rao\nasha.rao@mail.test\nYour last code 482913, the new one 771204. Hello {{first_name}}, {{email}}");
+    expect(shown).toContain("Asha Rao\n{{provider.test.entered_username}}");
+    expect(b.maskedNames(shown)).toEqual(["provider.test.entered_username", "provider.test.code"]);
+    expect(b.maskedNames("Hello {{first_name}}, your email is {{email}}")).toEqual([]);
+    expect(b.maskedNames("{{provider.test.entered_username}} and {{provider.test.entered_username}}")).toEqual(["provider.test.entered_username"]);
+    expect(new SecretBroker().maskedNames("{{provider.test.entered_username}}")).toEqual([]);
+  });
+
   it("types the current TOTP code, scoped to its hosts, and scrubs it afterwards", () => {
     const b = new SecretBroker({ bank_2fa: { totp: RFC_SEED, allowedHosts: ["*.bank.example"] } });
     expect(b.totpFor("login.bank.example")).toBe("bank_2fa");
