@@ -8636,6 +8636,10 @@ export class Agent {
       const known = await this.opts.knownSignIn(siteOf(host)).catch(() => undefined);
       if (known) signIn = { ...signIn, ways: [known] };
     }
+    // The page said its code way is used up in this run (`usedUpBrief`): a code form would only send the person into a
+    // code the site refuses (3 Dec, live: "the code step is used up" over a card offering "Send code"). The card offers
+    // the page's other ways, else its own sign-in buttons to pick from, and the browser.
+    if (signIn && kind === "login" && this.usedUpTold.has(siteOf(host))) signIn = { ...signIn, ways: signIn.ways.filter((w) => w !== "phone_code" && w !== "email_code") };
     const out = await this.handOff(
       {
         id: `iv${++this.interventionSeq}`,
@@ -8647,8 +8651,8 @@ export class Agent {
         title: start ? start.snap.title : "",
         message:
           kind === "login"
-            ? `Please sign in to ${host} in the live view; the run continues by itself once you are signed in.${askWhy ? ` ${askWhy}` : ""} ${clip(reason, 200)}`
-            : `A security check is showing on ${host}. Please complete it in the live view (and sign in there if the site asks); the run continues once it is done.${tokenNote} ${clip(reason, 200)}`,
+            ? `Please sign in to ${host} in the live view; the run continues by itself once you are signed in.${askWhy ? ` ${askWhy}` : ""} ${wholeSentences(reason, 200)}`
+            : `A security check is showing on ${host}. Please complete it in the live view (and sign in there if the site asks); the run continues once it is done.${tokenNote} ${wholeSentences(reason, 200)}`,
         autoResume: !!start,
         acceptsCredentials: true,
         ...(kind === "login" && this.opts.onSignup ? { acceptsSignup: true } : {}),
@@ -10329,6 +10333,25 @@ export function resendControl(snap: Pick<Snapshot, "nodes">): { ref?: string; na
     return { ...(n.ref ? { ref: n.ref } : {}), name: name.slice(0, 60), enabled: !n.disabled && n.attrs["aria-disabled"] !== "true" };
   }
   return null;
+}
+
+/**
+ * The model's own words for a card the person reads, up to `max` characters: the whole sentences that fit; a first
+ * sentence longer than that is cut at a word with "…". Never a word cut in two ("then tell me when d...", 3 Dec).
+ */
+export function wholeSentences(text: string, max: number): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const parts = t.split(/(?<=[.!?]["')\]]*)\s+/);
+  let out = "";
+  for (const s of parts) {
+    if ((out ? out.length + 1 : 0) + s.length > max) break;
+    out = out ? `${out} ${s}` : s;
+  }
+  if (out) return out;
+  const cut = t.slice(0, max - 1);
+  const at = cut.lastIndexOf(" ");
+  return `${(at > max * 0.5 ? cut.slice(0, at) : cut).replace(/[\s,;:(–—-]+$/, "")}…`;
 }
 
 /** What to do on a sign-in whose way the page says is used up (`SIGN_IN_WAY_USED_UP`), its words in `words`. */
