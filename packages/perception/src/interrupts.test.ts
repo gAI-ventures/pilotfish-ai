@@ -314,6 +314,24 @@ describe("tier C: snapshot", () => {
     expect(classify({ snapshot: textOnly }).input).toMatchObject({ length: 6, lengthFrom: "text" });
   });
 
+  it("4 Dec: a code page that says where to get the code gives that as its hint, never its heading", () => {
+    const at = (body: InterruptNode[]) => classify({ snapshot: S("https://accounts.example/signin/challenge/sk", body) });
+    const field = () => E("input", { type: "tel", name: "Pin", "aria-label": "Enter security code", pattern: "[0-9 ]*" }, [], { ref: "e1" });
+    // The live shape: the place to get it in a line of its own, a heading that only asks.
+    const live = at([E("h1", {}, ["Get a code to sign in"]), E("p", {}, ["This extra step helps make sure it's really you signing in"]), E("p", {}, ["To get your security code, go to sc.example/get in a new browser window"]), field(), E("a", { href: "/other" }, ["Try another way"]), E("button", {}, ["Next"])]);
+    expect(live.category).toBe("otp");
+    expect(live.input?.hint).toBe("To get your security code, go to sc.example/get in a new browser window");
+    // Other wordings: an address to visit, where the code is shown; a re-authentication heading with its code box shown
+    // is that code's step too, not a sign-in.
+    expect(at([E("h1", {}, ["Verify it's you"]), E("p", {}, ["Enter the verification code."]), field(), E("button", {}, ["Next"])]).category).toBe("otp");
+    expect(at([E("h1", {}, ["Verify it's you"]), E("p", {}, ["Visit sc.example/codes for your sign-in code."]), field(), E("button", {}, ["Next"])]).input?.hint).toBe("Visit sc.example/codes for your sign-in code.");
+    expect(at([E("h1", {}, ["Verify it's you"]), E("p", {}, ["Your security code is displayed at sc.example/codes once you sign in there."]), field(), E("button", {}, ["Next"])]).input?.hint).toBe("Your security code is displayed at sc.example/codes once you sign in there.");
+    // A page that only asks: no hint made up from its heading or a resend line.
+    const asks = at([E("h1", {}, ["Get a code to sign in"]), E("p", {}, ["Enter your security code."]), field(), E("p", {}, ["Didn't get a code? Resend it."]), E("button", {}, ["Next"])]);
+    expect(asks.category).toBe("otp");
+    expect(asks.input?.hint).toBeUndefined();
+  });
+
   it("autocomplete=one-time-code", () => {
     const snap = S("https://a.example/sessions/two-factor", [E("h1", {}, ["Two-factor authentication"]), E("label", {}, ["Authentication code"]), E("input", { autocomplete: "one-time-code", inputmode: "numeric", maxlength: "6", name: "app_otp" }, [], { ref: "e3" }), E("p", {}, ["Open your two-factor authenticator (TOTP) app or browser extension to view your authentication code."])]);
     const r = classify({ snapshot: snap });

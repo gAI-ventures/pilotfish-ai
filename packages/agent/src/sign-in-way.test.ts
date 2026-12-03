@@ -7,6 +7,7 @@ import { signInIdentifierIn,
   signsInThemselves,
   withSignInContext,
   readSignIn,
+  SIGN_IN_WAY_USED_UP,
   SIGN_IN_WAYS,
   signInAnswerProblem,
   signInAsk,
@@ -41,6 +42,44 @@ describe("what a sign-in page offers (readSignIn)", () => {
     expect(ways([input({ type: "text" }, "Enter Mobile Number"), button("Get OTP")])).toEqual(["phone_code"]);
     // A field for either, on a page that says it sends an OTP: both codes.
     expect(ways([input({ type: "text" }, "Email or mobile number"), text("We will send you an OTP"), button("Continue")])).toEqual(["phone_code", "email_code"]);
+  });
+
+  it("4 Dec: a code box drawn as a tel field (a phone's number pad) is the code step when its own label names the code; a phone or a country code stays what it is", () => {
+    // The live shape: a provider's 2-step page.
+    const provider = readSignIn([heading("Get a code to sign in"), text("To get your security code, go to sc.example/get in a new browser window"), input({ type: "tel", name: "Pin", pattern: "[0-9 ]*", autocomplete: "off" }, "Enter security code"), button("Try another way", "link"), button("Next")]);
+    expect(provider.ways).toEqual([]);
+    expect(provider.codeStep).toBe(true);
+    // Shapes it was not written from: a texted code, a verification code, a one-time passcode, each in a tel field.
+    expect(readSignIn([heading("Enter code"), text("We texted your phone +X XXXXXXXX12."), input({ type: "tel", name: "otc" }, "Code"), button("Verify")]).codeStep).toBe(true);
+    expect(readSignIn([input({ type: "tel", inputmode: "numeric" }, "Verification code"), button("Submit")]).codeStep).toBe(true);
+    expect(readSignIn([input({ type: "tel" }, "One-time passcode")]).codeStep).toBe(true);
+    // A phone stays a phone (a "Send code" beside it or not); a country or area code is no sign-in code.
+    expect(ways([input({ type: "tel" }, "Phone number"), button("Send code")])).toEqual(["phone_code"]);
+    expect(ways([input({ type: "tel" }, "Mobile number"), text("We'll text you a verification code"), button("Continue")])).toEqual(["phone_code"]);
+    expect(ways([input({ type: "tel" }, "Country code"), input({ type: "tel" }, "Phone")])).toEqual(["phone_code"]);
+    expect(ways([input({ type: "tel", autocomplete: "tel" }, "Area code")])).toEqual(["phone_code"]);
+    expect(ways([input({ type: "tel", autocomplete: "username" }, "Login code"), input({ type: "password" })])).toEqual(["password"]);
+  });
+
+  it("4 Dec: a way is used up only when the page says so, never by a \"Try another way\" link alone", () => {
+    for (const s of [
+      "OTP attempts exhausted. Please try other login methods.",
+      "Too many attempts. Please try again later.",
+      "Too many failed attempts. Try another way.",
+      "You have reached the maximum number of attempts.",
+      "Login attempts have been exceeded",
+      "This sign-in method is unavailable right now. Please try another way.",
+    ])
+      expect(SIGN_IN_WAY_USED_UP.test(s), s).toBe(true);
+    for (const s of [
+      "Try another way",
+      "Get a code to sign in · Enter security code · Try another way · Next",
+      "Check your phone. Tap Yes on the notification. Try another way if it does not arrive.",
+      "Sign in another way",
+      "Use a different method",
+      "Didn't get a code? Resend",
+    ])
+      expect(SIGN_IN_WAY_USED_UP.test(s), s).toBe(false);
   });
 
   it("split OTP boxes are the code step, not a sign-in form", () => {

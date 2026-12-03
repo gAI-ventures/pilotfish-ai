@@ -1279,6 +1279,9 @@ function proseOf(v: View): { nodes: InterruptNode[]; lower: string } {
 }
 
 /** Where the code (or link) was sent: the sentence with a masked phone/email, else the channel. Read from the page's prose, never from links or buttons. */
+/** A sentence saying where to get the code: get it by going to, visiting or opening a place, or where it is shown. */
+const GET_CODE = /\b(?:get|find|see|view|generate)\b(?:[^.!?\n]|\.(?=\S)){0,40}\b(?:code|otp|passcode)\b[^.!?\n]{0,10}\b(?:go to|visit|open)\b|\b(?:go to|visit|open)\b(?:[^.!?\n]|\.(?=\S)){0,60}\b(?:to (?:get|find|see|view)|for) (?:your |the |a )?(?:[\w-]+ )?(?:code|otp|passcode)\b|\b(?:code|otp|passcode)\b[^.!?\n]{0,30}\b(?:is shown|is displayed|appears) (?:in|on|at)\b/i;
+
 function codeHint(v: View): string | undefined {
   const prose = proseOf(v);
   const masked = prose.nodes.find((t) => MASK.test(t.text ?? ""));
@@ -1287,6 +1290,11 @@ function codeHint(v: View): string | undefined {
   const sentRe = /\b(sent|texted|emailed)\b[^.]{0,80}\b(code|otp|passcode|link)\b|\b(code|link)\b[^.]{0,40}\b(sent|texted|emailed)\b/i;
   const sent = prose.nodes.find((t) => sentRe.test(t.text ?? ""));
   if (sent) return sentenceAround(sent, sentRe);
+  // Where to get it, when the page says so ("To get your security code, go to <address>", "Open the app to see your
+  // code"): the person is told that, not only that a code is asked (4 Dec, live: a provider's code came from an address
+  // of its own, and the question said nothing of it).
+  const get = prose.nodes.find((t) => GET_CODE.test(t.text ?? ""));
+  if (get) return sentenceAround(get, GET_CODE);
   if (/\b(text message|sms)\b/.test(prose.lower)) return "SMS";
   if (/\be-?mail\b/.test(prose.lower)) return "email";
   return undefined;
@@ -1557,14 +1565,16 @@ function detectLogin(m: Model, v: View): Hit | null {
   // A signed-in person asked to prove it is them again before a sensitive change, with only the ways to do it on the page
   // (a passkey, a code by email or app, "use your password") and no field yet: no field above found it, and the run ended
   // there reporting the step (26 Nov, live: a code host's "Confirm access" before a repository was made public).
+  // Once a code box shows, the step is that code's (the auth step below), not a sign-in (4 Dec: a provider's "Verify
+  // it's you" page with its code box would have got a sign-in card).
   const reauth = v.headings.find((t) => t.length <= 60 && REAUTH_HEADING.test(t.trim()));
-  if (reauth && medium(v) && REAUTH_WAY.test(v.lower)) {
+  if (reauth && medium(v) && REAUTH_WAY.test(v.lower) && !detectOtp(m, v)) {
     return { category: "login", blocking: true, needs: "login_in_live_view", signals: [`re-authentication step "${reauth}"`, ...extra] };
   }
   // The same step drawn in a dialog over a long page (a settings page that asks before a sensitive change), where the
   // page's own text is far too long for the check above.
   const inDialog = reauthDialog(v);
-  if (inDialog) return { category: "login", blocking: true, needs: "login_in_live_view", signals: [`re-authentication step "${inDialog}" in a dialog`, ...extra] };
+  if (inDialog && !detectOtp(m, v)) return { category: "login", blocking: true, needs: "login_in_live_view", signals: [`re-authentication step "${inDialog}" in a dialog`, ...extra] };
   return null;
 }
 

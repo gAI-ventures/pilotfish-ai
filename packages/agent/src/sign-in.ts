@@ -79,6 +79,8 @@ const PHONE_FIELD = /\b(phone|mobile|cell(phone)?|msisdn)\b|\bmob(ile)?[\s_-]?(n
 const EMAIL_FIELD = /\be-?mail\b/i;
 const USER_FIELD = /\b(user ?name|user ?id|log ?in( id| name)?|account (number|name|id)|member (id|number)|customer (id|number))\b/i;
 const CODE_FIELD = /\b(otp|one[- ]time|verification|passcode|security code|code)\b/i;
+/** Codes that are no sign-in code ("Country code", a postal or promo code). */
+const OTHER_CODE = /\b(country|area|dial(?:ling)?|calling|postal|post|zip|pin|promo|coupon|discount|referral|invite|invitation|gift|voucher)[\s-]*code\b/i;
 /** A button or link that switches the form to a phone number or a one-time code by text. */
 const PHONE_SWITCH = /\b(use|with|via|continue with|sign in with|log ?in with|login with) (your |a )?(phone|mobile)( number| no\.?)?\b|\b(log ?in|sign in|login) (with|via|using) (an? )?otp\b|\b(get|send|request) (an? )?(otp|one[- ]time (code|password))\b/i;
 /** A button or link for a code or link sent by email ("Email me a sign-in link", "Send magic link"). */
@@ -115,6 +117,9 @@ function fieldOf(n: SignInNode): Field | null {
   const ac = (n.attrs["autocomplete"] ?? "").toLowerCase();
   if (ac.includes("one-time-code")) return "code";
   const label = [n.name, n.attrs["name"], n.attrs["id"], n.attrs["placeholder"], n.attrs["aria-label"], ac].filter(Boolean).join(" ");
+  // A code box drawn as a tel field for the number pad, its own label naming the code ("Enter security code"): the code,
+  // not a phone (4 Dec, live: a provider's 2-step page was read as a phone sign-in, and the card asked for a number).
+  if (CODE_FIELD.test(label) && !OTHER_CODE.test(label) && !PHONE_FIELD.test(label) && !EMAIL_FIELD.test(label) && !USER_FIELD.test(label) && !/\busername\b/.test(ac)) return "code";
   const phone = type === "tel" || /\btel\b/.test(ac) || PHONE_FIELD.test(label);
   const email = type === "email" || /\bemail\b/.test(ac) || EMAIL_FIELD.test(label);
   if (phone && email) return "either";
@@ -170,11 +175,14 @@ export function providerOfSite(site: string): string | null {
 export const signInLoginProviders = (a: Pick<SignInSeen, "providers">): string[] => a.providers.filter((p) => providerSite(p));
 
 /**
- * A page's words that the way it was signing in by is used up: too many codes or tries, or "try other login
- * methods" (24 Nov: a food-delivery site's code dialog said "OTP attempts exhausted. Please try other login methods.").
+ * A page's words that the way it was signing in by is used up: its tries exhausted or at their limit, too many codes or
+ * tries, or the way said to be unavailable with another to try (24 Nov: a food-delivery site's code dialog said "OTP
+ * attempts exhausted. Please try other login methods."). "Try another way" alone is no such word: nearly every 2-step
+ * page carries it as a link (4 Dec, live: a provider's code page was taken for a way used up, so its code was never
+ * asked for and the person was asked to sign in again).
  */
 export const SIGN_IN_WAY_USED_UP =
-  /\b(?:(?:otp|code|verification|login|sign[- ]?in)\s+)?(?:attempts?|tries|limit)\s+(?:(?:have|has)\s+been\s+)?(?:exhausted|exceeded|used up|reached)\b|\btoo many (?:attempts|tries|requests|otps?|codes)\b|\btry (?:another|other|a different) (?:login|sign[- ]?in|log[- ]?in|way|method)/i;
+  /\b(?:(?:otp|code|verification|login|sign[- ]?in)\s+)?(?:attempts?|tries|limit)\s+(?:(?:have|has)\s+been\s+)?(?:exhausted|exceeded|used up|reached)\b|\btoo many (?:(?:failed|wrong|incorrect|invalid|unsuccessful)\s+)?(?:attempts|tries|requests|otps?|codes)\b|\b(?:maximum|max) (?:number of )?(?:attempts|tries|otps?|codes)\b|\b(?:unavailable|not available|disabled|blocked|locked)\b[^\n]{0,60}?\btry (?:another|other|a different) (?:login|sign[- ]?in|log[- ]?in|way|method)/i;
 
 /** The provider a button names ("Continue with Google", a button named only "Apple"), or null. */
 function providerOf(name: string): string | null {
