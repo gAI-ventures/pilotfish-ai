@@ -556,6 +556,10 @@ def test_sign_in_of_checks_the_field_as_the_typescript_sdk_does() -> None:
     assert pilotfish.sign_in_of(q({"ways": [], "providers": [], "pageWords": "Members area"})) == {"ways": [], "providers": [], "pageWords": "Members area", "unclear": True}
     # The page's own sign-in buttons, offered as answers when nothing else was read: strings only, each once.
     assert pilotfish.sign_in_of(q({"ways": [], "providers": [], "choices": ["Partner login", "Partner login", 3, " "]})) == {"ways": [], "providers": [], "choices": ["Partner login"], "unclear": True}
+    # Saved provider accounts (only for a provider offered), the identifier given a step ago (only with a password), the person's own way.
+    accounts = [{"provider": "Google", "account": "a•••@example.com"}, {"provider": "Apple", "account": "x"}, {"provider": 3}]
+    assert pilotfish.sign_in_of(q({"ways": ["password"], "providers": ["Google"], "accounts": accounts, "identifier": "a•••@example.com", "byPerson": True})) == {"ways": ["password"], "providers": ["Google"], "accounts": [{"provider": "Google", "account": "a•••@example.com"}], "identifier": "a•••@example.com", "byPerson": True, "unclear": False}
+    assert pilotfish.sign_in_of(q({"ways": ["phone_code"], "providers": [], "identifier": "a•••@example.com", "byPerson": "yes"})) == {"ways": ["phone_code"], "providers": [], "unclear": False}
     assert pilotfish.sign_in_of(q("password")) is None
     assert pilotfish.sign_in_of({"id": "q2", "category": "captcha", "signIn": {"ways": ["password"], "providers": []}}) is None
     assert pilotfish.sign_in_of(None) is None

@@ -32,12 +32,35 @@ export interface SignInSeen {
   choices?: string[];
 }
 
+/** One of the person's saved accounts with a provider the page offers: its name and the account's login, masked. */
+export interface SavedProviderAccount {
+  /** As `providers` names it ("Google"). */
+  provider: string;
+  /** The account's email or phone, masked ("n•••@example.com"). */
+  account: string;
+}
+
 /** The sign-in question's one field (`JobQuestion.signIn`): what every surface shows, and the only ways an answer may take. */
 export interface SignInAsk extends SignInSeen {
   /** The way the form opens on: the person's (`signInPreference`) when the page offers it, else the page's first. One of `ways`. */
   opensOn?: SignInWay;
   /** The way the person asked for when the page does not offer it: said beside the form, never added to `ways`. */
   asked?: SignInWay;
+  /**
+   * The person's saved accounts with providers the page offers ("Google · n•••@example.com"), first on every surface:
+   * one tap signs in with it (a `saved_account` answer), its password typed only on the provider's own page.
+   */
+  accounts?: SavedProviderAccount[];
+  /**
+   * The email, phone or username the person already gave in this sign-in, masked: the page asks for the password now,
+   * so only the password is asked (a `credentials` answer with no username). Never asked twice.
+   */
+  identifier?: string;
+  /**
+   * The person said they sign in themselves, in the browser (`signsInThemselves`): every surface opens on the browser.
+   * The forms stay offered; details given on one after that are their later choice.
+   */
+  byPerson?: true;
 }
 
 /** The parts of a snapshot node read here (a `SnapNode` is one). */
@@ -77,6 +100,8 @@ const CHOICE_WORDS = /\b(sign ?in|log ?in|login|sso|single sign[- ]on|saml|works
 /** A bare sign-in button that names no way ("Sign in", "Log in now"), or one about signing up or a forgotten password. */
 const NOT_A_CHOICE = /^(sign ?in|log ?in|login|continue|next|submit|go|ok)( now| here| to continue)?[.!…]*$|\b(sign ?up|register|create (an |a |your )?(new )?account|forgot|forgotten|reset|recover|trouble|privacy|terms|cookie|help)\b/i;
 const MAX_CHOICES = 6;
+/** At most this many saved provider accounts on a sign-in question. */
+const MAX_ACCOUNTS = 4;
 const SKIP_INPUT = new Set(["hidden", "checkbox", "radio", "submit", "button", "image", "file", "reset", "range", "color", "search", "date", "datetime-local", "month", "week", "time"]);
 
 type Field = "password" | "phone" | "email" | "either" | "user" | "code";
@@ -133,6 +158,12 @@ export const PROVIDER_SITES: Readonly<Record<string, { site: string; hosts: read
 export function providerSite(name: string): { provider: string; site: string; hosts: readonly string[] } | null {
   const key = Object.keys(PROVIDER_SITES).find((p) => p.toLowerCase() === name.trim().toLowerCase());
   return key ? { provider: key, ...PROVIDER_SITES[key]! } : null;
+}
+
+/** The provider whose own site this is ("google.com" → "Google"): its saved logins sign in to other sites' "Continue with"; else null. */
+export function providerOfSite(site: string): string | null {
+  const s = site.trim().toLowerCase();
+  return Object.keys(PROVIDER_SITES).find((p) => PROVIDER_SITES[p]!.site === s) ?? null;
 }
 
 /** The providers of a sign-in that pilotfish can sign in with from a login the person gives, in the page's order. */
@@ -418,18 +449,52 @@ export const SignInAskSchema = z
     asked: WAY.optional(),
     pageWords: z.string().max(300).optional(),
     choices: z.array(z.string().trim().min(1).max(60)).max(MAX_CHOICES).optional(),
+    accounts: z.array(z.object({ provider: z.string().trim().min(1).max(40), account: z.string().trim().min(1).max(120) }).strict()).max(MAX_ACCOUNTS).optional(),
+    identifier: z.string().trim().min(1).max(120).optional(),
+    byPerson: z.literal(true).optional(),
   })
   .strict()
   .refine((a) => new Set(a.ways).size === a.ways.length && new Set(a.providers).size === a.providers.length, { message: "each way and provider once" })
   .refine((a) => !a.opensOn || (a.ways.includes(a.opensOn) && FORM_WAYS.includes(a.opensOn)), { message: "opensOn must be one of the form ways offered" })
-  .refine((a) => !a.asked || !a.ways.includes(a.asked), { message: "asked is a way the page does not offer" });
+  .refine((a) => !a.asked || !a.ways.includes(a.asked), { message: "asked is a way the page does not offer" })
+  .refine((a) => (a.accounts ?? []).every((x) => a.providers.includes(x.provider)), { message: "an account is for a provider the page offers" })
+  .refine((a) => !a.identifier || a.ways.includes("password"), { message: "identifier: the page asks for a password" });
 
 /** A stored or received sign-in field, checked: null when it is not one. */
 export function parseSignInAsk(x: unknown): SignInAsk | null {
   const r = SignInAskSchema.safeParse(x);
   if (!r.success) return null;
   const a = r.data;
-  return { ways: a.ways, providers: a.providers, ...(a.opensOn ? { opensOn: a.opensOn } : {}), ...(a.asked ? { asked: a.asked } : {}), ...(a.pageWords ? { pageWords: a.pageWords } : {}), ...(a.choices?.length ? { choices: a.choices } : {}) };
+  return {
+    ways: a.ways,
+    providers: a.providers,
+    ...(a.opensOn ? { opensOn: a.opensOn } : {}),
+    ...(a.asked ? { asked: a.asked } : {}),
+    ...(a.pageWords ? { pageWords: a.pageWords } : {}),
+    ...(a.choices?.length ? { choices: a.choices } : {}),
+    ...(a.accounts?.length ? { accounts: a.accounts } : {}),
+    ...(a.identifier ? { identifier: a.identifier } : {}),
+    ...(a.byPerson ? { byPerson: true as const } : {}),
+  };
+}
+
+/**
+ * What the run knows beside the page, added to a sign-in question's field: the person's saved accounts with providers
+ * the page offers (only those it offers, each once, at most `MAX_ACCOUNTS`); the identifier they already gave, when
+ * the page now asks for a password (the form then opens on the password, and only it is asked); and that their words
+ * say they sign in themselves. Pure: the host reads the vault and the run, this decides what the field says.
+ */
+export function withSignInContext(a: SignInAsk, c: { accounts?: readonly SavedProviderAccount[]; identifier?: string | null; byPerson?: boolean }): SignInAsk {
+  const offered = new Set(a.providers);
+  const seen = new Set<string>();
+  const accounts = (c.accounts ?? []).filter((x) => offered.has(x.provider) && x.account.trim() && !seen.has(`${x.provider}|${x.account}`) && seen.add(`${x.provider}|${x.account}`)).slice(0, MAX_ACCOUNTS);
+  const identifier = c.identifier?.trim() && a.ways.includes("password") ? c.identifier.trim().slice(0, 120) : undefined;
+  return {
+    ...a,
+    ...(identifier ? { opensOn: "password" as const, identifier } : {}),
+    ...(accounts.length ? { accounts: accounts.map((x) => ({ provider: x.provider, account: x.account.slice(0, 120) })) } : {}),
+    ...(c.byPerson ? { byPerson: true as const } : {}),
+  };
 }
 
 /** The ways a preference may open on, best first: a page that takes the email, phone or username first takes any. */
@@ -467,9 +532,19 @@ export const signInHasForm = (a: SignInSeen): boolean => a.ways.some((w) => FORM
  * first), a phone for a code the phone way (or …first), an email for a code the email way (or …first). The same rule
  * every surface draws its forms by, checked again where answers arrive.
  */
-export function signInAnswerProblem(a: SignInSeen, answer: { type: string; channel?: string; provider?: string }): string | null {
+export function signInAnswerProblem(a: SignInSeen & Pick<SignInAsk, "accounts" | "identifier">, answer: { type: string; channel?: string; provider?: string; username?: boolean }): string | null {
   const has = (...w: SignInWay[]) => w.some((x) => a.ways.includes(x));
   const offers = signInWaysText(a) || "no way pilotfish could read";
+  // One of the person's saved provider accounts the question offered.
+  if (answer.type === "saved_account") {
+    const p = answer.provider ? providerSite(answer.provider) : null;
+    if (!p || !(a.accounts ?? []).some((x) => x.provider.toLowerCase() === p.provider.toLowerCase())) return `There is no saved ${answer.provider ?? "provider"} account for this sign-in; it offers ${offers}.`;
+    return null;
+  }
+  // An email, phone or username alone, for a page that asks for it first: the site says what comes next.
+  if (answer.type === "identifier" && !has("identifier_first")) return `This page does not take an email or username first; it offers ${offers}.`;
+  // Only the password, for the identifier given before.
+  if (answer.type === "credentials" && !answer.provider && answer.username === false && !a.identifier) return "Give the email, phone or username with the password: none was given for this sign-in yet.";
   // A provider's login: the page must offer that provider, and pilotfish must know its sign-in page.
   if (answer.type === "credentials" && answer.provider) {
     const p = providerSite(answer.provider);
@@ -481,6 +556,39 @@ export function signInAnswerProblem(a: SignInSeen, answer: { type: string; chann
   if (answer.type === "code_login" && answer.channel === "sms" && !has("phone_code", "identifier_first")) return `This page does not sign in with a phone number and a texted code; it offers ${offers}.`;
   if (answer.type === "code_login" && answer.channel === "email" && !has("email_code", "identifier_first")) return `This page does not sign in with an emailed code or link; it offers ${offers}.`;
   return null;
+}
+
+const SELF = "(?:myself|my ?self|by myself|on my own|in the (?:live )?(?:browser|view))";
+/**
+ * Words saying the person signs in themselves: "I'll sign in myself", "let me log in in the browser", "I will do the
+ * login on my own", "don't type my password", "do not enter anything".
+ */
+const SAYS_SELF = new RegExp(
+  `\\b(?:i['’]?ll|i will|i['’]?m going to|i am going to|let me|i['’]?d (?:rather|like to)|i want to|i can)\\s+(?:do\\s+(?:the\\s+)?)?(?:sign|log)\\s*-?\\s*(?:in|on)\\b[^.!?\\n]{0,40}?\\b${SELF}|` +
+    `\\b(?:sign|log)\\s*-?\\s*(?:in|on)\\s+(?:myself|by myself|on my own)\\b|` +
+    `\\b(?:don['’]?t|do not|never)\\s+(?:type|enter|fill(?: in)?)\\s+(?:in\\s+)?(?:my |the |any )?(?:password|passwords|login|credentials|details|anything)\\b`,
+  "i",
+);
+
+/**
+ * Whether the person's words say they sign in themselves (`texts`: the task, then their messages during the run, oldest
+ * first): the latest that speaks of signing in wins, so "use my password" after "I'll sign in myself" is a form again.
+ */
+export function signsInThemselves(texts: Iterable<string>): boolean {
+  let out = false;
+  for (const raw of texts) {
+    const t = raw ?? "";
+    if (!t.trim()) continue;
+    if (SAYS_SELF.test(t)) out = true;
+    else if (signInPreference([t])) out = false;
+  }
+  return out;
+}
+
+/** The person's words name signing in with this provider ("with my Google account", "use Google", "Continue with Google"). */
+export function namesProvider(words: string, provider: string): boolean {
+  const p = provider.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\b(?:with|using|via|through|use|by)\\s+(?:my\\s+|the\\s+|your\\s+)?(?:saved\\s+)?${p}\\b`, "i").test(words);
 }
 
 /** Each way in words: the managed MCP's text, the answer page and the API docs say these; the app's card its own short labels. */

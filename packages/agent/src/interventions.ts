@@ -113,6 +113,12 @@ export interface CodeLoginResponse {
   /** The phone number or email address the site sends the code to. */
   identifier: string;
   channel: "sms" | "email";
+  /**
+   * The first step of a sign-in that asks for the email, phone or username first, given with no password: the agent
+   * types it and continues, and what the site asks next decides the rest (a code, a password asked for alone, an
+   * approval on the person's phone). No code is promised.
+   */
+  firstStep?: true;
 }
 
 /**

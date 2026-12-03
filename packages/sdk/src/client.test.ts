@@ -202,6 +202,10 @@ describe("a sign-in question's ways (signInOf)", () => {
     expect(signInOf(q({ ways: [], providers: [], pageWords: "Members area" }))).toEqual({ ways: [], providers: [], pageWords: "Members area", unclear: true });
     // The page's own sign-in buttons, offered as answers when nothing else was read: strings only, each once.
     expect(signInOf(q({ ways: [], providers: [], choices: ["Partner login", "Partner login", 3, " "] }))).toEqual({ ways: [], providers: [], choices: ["Partner login"], unclear: true });
+    // Saved provider accounts (only for a provider offered), the identifier given a step ago (only with a password), the person's own way.
+    const accounts = [{ provider: "Google", account: "a•••@example.com" }, { provider: "Apple", account: "x" }, { provider: 3 }];
+    expect(signInOf(q({ ways: ["password"], providers: ["Google"], accounts, identifier: "a•••@example.com", byPerson: true }))).toEqual({ ways: ["password"], providers: ["Google"], accounts: [{ provider: "Google", account: "a•••@example.com" }], identifier: "a•••@example.com", byPerson: true, unclear: false });
+    expect(signInOf(q({ ways: ["phone_code"], providers: [], identifier: "a•••@example.com", byPerson: "yes" }))).toEqual({ ways: ["phone_code"], providers: [], unclear: false });
     expect(signInOf(q("password"))).toBeNull();
     expect(signInOf({ id: "q2", category: "captcha", signIn: { ways: ["password"], providers: [] } })).toBeNull();
     expect(signInOf(null)).toBeNull();

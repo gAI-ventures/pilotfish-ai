@@ -64,6 +64,8 @@ const signIn = signInOf(waiting.question);   // import { signInOf } from "@gaive
 // Unclear: how they sign in, never a password. `choices` are the page's own sign-in buttons ("Partner login"), when it has some.
 if (signIn?.unclear) await pf.tasks.answer(t.id, waiting.question!.id, { type: "text", text: signIn.choices?.[0] ?? "a code to my phone" });
 else if (signIn) console.log(signIn.ways, signIn.providers, signIn.opensOn);  // e.g. ["phone_code", "password"], ["Google"], "phone_code"
+// The person's saved accounts with a provider the page offers come first: { type: "saved_account", provider } signs in with one.
+// signIn.identifier: the email they gave a step ago, so only { type: "credentials", password } is asked (on answerUrl).
 
 const next = await pf.tasks.followUp(t.id, "now add a note: window seat");  // same browser, same sign-ins
 const paused = await pf.tasks.get(next.id);

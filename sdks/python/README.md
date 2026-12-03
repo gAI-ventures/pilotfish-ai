@@ -89,6 +89,10 @@ done = pf.tasks.wait(t["id"])               # until it ends, or waits on a quest
   live page when it asked: show those and no others. `unclear` means pilotfish could not tell how the page signs in:
   answer with how the person signs in, as text ("a code to my phone"), never a password or code; `choices`, when
   present, are the page's own sign-in buttons that name a way in ("Partner login"), each a fitting answer as it is.
+  `accounts` are the person's saved accounts with a provider the page offers (offer them first:
+  `{"type": "saved_account", "provider": "Google"}` signs in with one); `identifier` is the email or phone they gave a
+  step ago, so only the password is asked (`{"type": "credentials", "password": ...}`, on `answerUrl`); `byPerson` means
+  they said they sign in themselves.
 - `tasks.message(id, "use the cheaper one")` tells a running task something; it reads it before its next step.
 - `tasks.cancel(id)`, `tasks.pause(id)` / `tasks.resume(id)` (take the browser over and hand it back),
   `tasks.rerun(id)`, `tasks.thread(id)`, `tasks.delete_session(id)`.

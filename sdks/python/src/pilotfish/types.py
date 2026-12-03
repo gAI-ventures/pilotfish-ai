@@ -88,6 +88,13 @@ class SignInAsk(TypedDict, total=False):
     pageWords: str
     #: When nothing could be read: the page's own sign-in buttons ("Sign in with SSO"), each an answer in words.
     choices: List[str]
+    #: The person's saved accounts with providers the page offers (``{"provider": "Google", "account": "n•••@example.com"}``):
+    #: offer them first; one picked is sent as ``{"type": "saved_account", "provider": ...}``.
+    accounts: List[Dict[str, str]]
+    #: The email, phone or username the person already gave in this sign-in, masked: only the password is asked now.
+    identifier: str
+    #: The person said they sign in themselves: open on the browser (the answer page's live view).
+    byPerson: bool
 
 
 class ReplyOption(TypedDict, total=False):
@@ -203,10 +210,13 @@ class TaskEvent(TypedDict, total=False):
 
 class Answer(TypedDict, total=False):
     """An answer to a task's question: ``{"type": "yes"|"no"|"done"|"skip"|"cancel"|"resend"|"signup"|"text"|"code"|
-    "credentials"|"code_login"|"pay", ...}``. A code or login sent here reaches only the run's secret store (never the
-    model, events or webhooks); a payment's card numbers go on ``answerUrl`` only."""
+    "credentials"|"code_login"|"identifier"|"saved_account"|"pay", ...}``. A code or login sent here reaches only the run's
+    secret store (never the model, events or webhooks); a payment's card numbers go on ``answerUrl`` only. ``credentials``
+    with no ``username`` is the password alone, for the identifier already given (``signIn["identifier"]``);
+    ``identifier`` is an email or phone alone for a page that asks for it first; ``saved_account`` (with ``provider``)
+    signs in with one of ``signIn["accounts"]``."""
 
-    type: Literal["yes", "no", "done", "skip", "cancel", "resend", "signup", "text", "code", "credentials", "code_login", "pay"]
+    type: Literal["yes", "no", "done", "skip", "cancel", "resend", "signup", "text", "code", "credentials", "code_login", "identifier", "saved_account", "pay"]
     text: str
     code: str
     reason: str

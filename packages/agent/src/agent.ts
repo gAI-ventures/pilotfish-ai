@@ -78,7 +78,7 @@ import {
   type SignupDetails,
   type SolveChallenge,
 } from "./interventions.js";
-import { asksForCode, asksSignInNumber, dialCodeIn, fitPhone, isAuthPath, looksLikePhone, providerSite, readSignIn, SIGN_IN_WAY_USED_UP, signInHasForm, signInHowWords, signInPreference, signInUnclear, type SignInSeen, type SignInWay } from "./sign-in.js";
+import { asksForCode, asksSignInNumber, dialCodeIn, fitPhone, isAuthPath, looksLikePhone, providerSite, readSignIn, SIGN_IN_WAY_USED_UP, signInHasForm, signInHowWords, signInPreference, signInUnclear, signsInThemselves, namesProvider, type SignInSeen, type SignInWay } from "./sign-in.js";
 import { chooseSignInMethod, CODE_EXPIRED, fieldTakes, IDENTIFIER_PLACEHOLDER, identifierFits, identifierMismatch, NEXT_CONTROL, NOT_NEXT, OTHER_WAYS, SECRET_NAME, sendsCode, SignInFlows, takesWords, unresolvedPlaceholders, wayControl, wordsIdentifier, type FieldTakes, type IdentifierKind } from "./sign-in-flow.js";
 import { failureLines, isRetryLabel, RepeatFailures, repeatFailureNudge } from "./repeat-failure.js";
 import type { ElementHandle, InterruptInput, Interruption } from "@pilotfish/perception";
@@ -591,7 +591,13 @@ export interface AgentOptions {
    * broker as these placeholders: a sign-in question for the site is not asked again; the run types them (a code login
    * by the harness itself) and asks only for a new code.
    */
-  givenLogins?: Array<{ site: string; way: "password" | "phone" | "email"; names: string[] }>;
+  givenLogins?: Array<{ site: string; way: "password" | "phone" | "email"; names: string[]; firstStep?: boolean }>;
+  /**
+   * Provider sites ("google.com") whose saved login the person wants asked about first: at a "Continue with Google"
+   * sign-in the run uses it only when they pick it on the sign-in question, or their words name that provider. The
+   * other providers' saved logins are used wherever a page offers them, without asking (their saved login is their yes).
+   */
+  providerAsk?: readonly string[];
   /**
    * Create an account the task needs (ask_user kind "signup", or "create one for me" on a sign-in
    * hand-off): the host asks the person, and on their yes returns the details (it generates the password
@@ -1411,6 +1417,8 @@ export interface GivenSignIn {
   told: number;
   provider?: string;
   providerSite?: string;
+  /** A phone or email given as the first step of an email-or-username-first sign-in: what comes next is the site's. */
+  firstStep?: boolean;
 }
 /** Steps a leg must have left to open the options its result named but did not check (`uncheckedNote`). */
 export const OPTIONS_STEPS = 6;
@@ -2195,7 +2203,7 @@ export class Agent {
     for (const s of opts.resumeSignIns ?? []) this.signingIn.set(siteOf(s.site) || s.site, { by: s.by, typed: false });
     for (const g of opts.givenLogins ?? []) {
       const site = siteOf(g.site) || g.site;
-      if (!this.givenSignIn.has(site) && g.names.length) this.givenSignIn.set(site, { way: g.way, names: [...g.names], told: 0 });
+      if (!this.givenSignIn.has(site) && g.names.length) this.givenSignIn.set(site, { way: g.way, names: [...g.names], told: 0, ...(g.firstStep ? { firstStep: true } : {}) });
     }
   }
 
@@ -8289,7 +8297,7 @@ export class Agent {
   ): Promise<
     | { kind: "skipped"; waitedMs: number }
     | { kind: "cleared"; snap: Snapshot; waitedMs: number; code: boolean }
-    | { kind: "code_login"; identifier: string; channel: "sms" | "email"; waitedMs: number }
+    | { kind: "code_login"; identifier: string; channel: "sms" | "email"; firstStep?: true; waitedMs: number }
     | { kind: "declined"; reason?: string; waitedMs: number }
     | { kind: "still_there"; waitedMs: number; verified: boolean }
     | { kind: "ended"; snap: Snapshot; result: Interruption; waitedMs: number }
@@ -8395,7 +8403,7 @@ export class Agent {
       // Any other hand-off treats them as "done" and checks the page.
       if (res.status === "credentials" && acceptCredentials) return { kind: "credentials", username: res.username, password: res.password, ...(res.provider ? { provider: res.provider } : {}), waitedMs: Date.now() - t0 };
       if (res.status === "resend" && acceptResend) return { kind: "resend", waitedMs: Date.now() - t0 };
-      if (res.status === "code_login" && acceptCodeLogin) return { kind: "code_login", identifier: res.identifier, channel: res.channel, waitedMs: Date.now() - t0 };
+      if (res.status === "code_login" && acceptCodeLogin) return { kind: "code_login", identifier: res.identifier, channel: res.channel, ...(res.firstStep ? { firstStep: true as const } : {}), waitedMs: Date.now() - t0 };
       if (res.status === "signup" && acceptCredentials) return { kind: "signup", email: res.email, password: res.password, ...(res.name ? { name: res.name } : {}), waitedMs: Date.now() - t0 };
       // How the person signs in, for a sign-in whose ways could not be read: the caller has the model find that way.
       if (res.status === "how" && acceptHow) return { kind: "how", text: signInHowWords(res.text), waitedMs: Date.now() - t0 };
@@ -8690,7 +8698,7 @@ export class Agent {
       const name = this.secrets.addIdentifier(site, out.identifier, what);
       event("credentials", out.waitedMs);
       this.signingIn.set(site, { by: "person", typed: true });
-      this.givenSignIn.set(site, { way: what, names: [name], told: 0 });
+      this.givenSignIn.set(site, { way: what, names: [name], told: 0, ...(out.firstStep ? { firstStep: true } : {}) });
       this.flows.answered(site, "identifier");
       // The harness types it, presses send once and asks for the code (the model never re-asks or re-sends).
       const by = await this.codeLoginByHarness(site, name, what, reason).catch(() => null);
@@ -8808,7 +8816,7 @@ export class Agent {
     }
     const given = this.givenSignIn.get(site) ?? this.savedProviderLogin(site, seen);
     const codeShown = !usedUp && !!known && (known.result.category === "otp" || known.result.category === "magic_link" || seen.codeStep);
-    if (codeShown || (given && given.way !== "password" && signInUnclear(seen))) {
+    if (codeShown || (given && given.way !== "password" && !given.firstStep && signInUnclear(seen))) {
       const question = `Enter the code ${site} sent to sign in. ${clip(reason, 120)}`;
       const via = await this.askCodeOnPage(question);
       if (via) return via;
@@ -8816,6 +8824,9 @@ export class Agent {
       if (codeShown) return await this.askCodePlain(question);
     }
     if (!given || given.told >= 2) return null;
+    // The first step of an email-or-username-first sign-in was given, and the page now asks for a password: the question
+    // goes out at once, asking only for the password (the host knows the identifier), never the identifier again.
+    if (given.firstStep && (given.way === "phone" || given.way === "email") && seen.ways.includes("password") && !(known && this.identifierField(known.snap, given.way).field)) return null;
     // A phone number or an email given for a code: the harness types it into the field that takes it (nothing typed
     // again while its code is on its way) and asks only for the code. A form that takes only another kind (an email
     // form, a phone given) gets one question for that, said beside it.
@@ -8889,12 +8900,17 @@ export class Agent {
    * A login saved for a provider the sign-in on screen offers ("Continue with Google" and a saved google.com login):
    * used as if the person gave it in this run (their saved login is their standing yes for it), so they are not asked.
    */
-  private savedProviderLogin(site: string, seen: SignInSeen): { way: "provider"; names: string[]; told: number; provider: string; providerSite: string } | undefined {
+  private savedProviderLogin(site: string, seen: SignInSeen): GivenSignIn | undefined {
     // The site's own saved login comes first.
     if (this.secrets.namesFor(site).length) return undefined;
+    const words = this.opts.personWords ?? ownWordsOf(this.runTask);
+    // The person said they sign in themselves: nothing is typed for them unless they give it on the question.
+    if (signsInThemselves([words])) return undefined;
     for (const name of seen.providers) {
       const p = providerSite(name);
       if (!p || p.site === site) continue;
+      // An account the person wants asked about first: used when they pick it on the question, or name the provider.
+      if (this.opts.providerAsk?.includes(p.site) && !namesProvider(words, p.provider)) continue;
       const names = this.secrets.namesFor(`accounts.${p.site}`);
       const u = names.find((n) => /user|email|login|entered_username/i.test(n));
       const pw = names.find((n) => /pass/i.test(n));
@@ -8912,6 +8928,8 @@ export class Agent {
     const g = this.givenSignIn.get(site);
     if (!g) return "";
     const where = "It may be inside a frame or a dialog on the page (look at the whole page).";
+    // The person's words said they would sign in themselves, and they gave these details since: their later choice.
+    const later = signsInThemselves([this.opts.personWords ?? ownWordsOf(this.runTask)]) ? " The person's earlier words said they would sign in themselves; giving these details since is their later choice: use them." : "";
     if (g.way === "provider") {
       const [u, p] = g.names;
       const who = g.provider!;
@@ -8919,15 +8937,22 @@ export class Agent {
         `The person chose to sign in to ${site} with their ${who} account, and its login is at hand. Press ${site}'s own "Continue with ${who}" / "Sign in with ${who}" button (it may open a new tab or a popup: work in it). ` +
         `On ${who}'s own sign-in page (${g.providerSite}), type {{${u}}} as the email or username and continue, then {{${p}}} as the password and continue (the values stay hidden from you; they work only on ${g.providerSite}). If ${who} lists the account already signed in, pick it. ` +
         `When ${who} asks for a code, call ask_user with kind "code"; when it asks the person to approve on their phone, call ask_user with kind "login" saying so. A screen asking to let ${site} see the account's name and email is part of this sign-in: continue it. ` +
-        `Back on ${site}, carry on with the task. Never type these on ${site} itself. If ${who} refuses the sign-in, say what it showed.`
+        `Back on ${site}, carry on with the task. Never type these on ${site} itself. If ${who} refuses the sign-in, say what it showed.${later}`
       );
     }
     if (g.way === "password") {
       const [u, p] = g.names;
-      return `The person entered their sign-in details for ${site}. Type {{${u}}} into the username / email field and {{${p}}} into the password field (the values stay hidden from you; on a page that asks for the email or username first, type that and continue, then the password), then submit the form. ${where} Do not ask for them again.`;
+      return `The person entered their sign-in details for ${site}. Type {{${u}}} into the username / email field and {{${p}}} into the password field (the values stay hidden from you; on a page that asks for the email or username first, type that and continue, then the password; on a page that shows only the password field, type only the password), then submit the form. ${where} Do not ask for them again.${later}`;
     }
     const phone = g.way === "phone";
     const name = g.names[0];
+    if (g.firstStep) {
+      // The first step of an email-or-username-first sign-in: no code is promised; the site's next page decides.
+      return (
+        `The person gave their ${phone ? "phone number" : "email address"} for ${site}'s sign-in, which asks for it first. Type {{${name}}} into the email / phone / username field (the value stays hidden from you) and continue. ${where} ` +
+        `Then do what the page asks next: for a code, call ask_user with kind "code"; for a password, call ask_user with kind "login" (only the password is asked; never type one of your own); for an approval on their phone or another device, call ask_user with kind "login" saying so. Do not ask for the ${phone ? "number" : "address"} again.${later}`
+      );
+    }
     const lacks = !!seen && !signInUnclear(seen) && !seen.ways.includes(phone ? "phone_code" : "email_code") && !seen.ways.includes("identifier_first");
     const mismatch = lacks
       ? ` This page shows no ${phone ? "phone number" : "email"} field for a code: look for the site's ${phone ? 'phone / mobile option ("Use phone number", "Continue with mobile", "Login with OTP")' : 'email option ("Continue with email", "Email me a code")'} first; if the site has none, do not type it into another field: call ask_user with kind "login" again, saying how the site signs in.`

@@ -74,6 +74,16 @@ def sign_in_of(question: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]
             choices.append(c)
     if choices:
         out["choices"] = choices
+    accounts: List[Dict[str, str]] = []
+    for a in s.get("accounts") if isinstance(s.get("accounts"), list) else []:
+        if isinstance(a, Mapping) and isinstance(a.get("provider"), str) and isinstance(a.get("account"), str) and a["provider"] in providers:
+            accounts.append({"provider": a["provider"], "account": a["account"]})
+    if accounts:
+        out["accounts"] = accounts
+    if isinstance(s.get("identifier"), str) and s["identifier"].strip() and "password" in ways:
+        out["identifier"] = s["identifier"]
+    if s.get("byPerson") is True:
+        out["byPerson"] = True
     out["unclear"] = not ways and not providers
     return out
 

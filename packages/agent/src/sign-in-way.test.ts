@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { signInIdentifierIn,
   looksLikePhone,
+  namesProvider,
   parseSignInAsk,
+  providerOfSite,
+  signsInThemselves,
+  withSignInContext,
   readSignIn,
   SIGN_IN_WAYS,
   signInAnswerProblem,
@@ -169,6 +173,66 @@ describe("the sign-in question's field (signInAsk)", () => {
     expect(signInHowWords("email and password, my password is hunter2")).toBe("email and password, my password [hidden]");
     expect(signInHowWords("phone 9876543210 then OTP")).toBe("phone [hidden] then OTP");
     expect(signInHowWords("Google, account ab12cd34ef")).toBe("Google, account [hidden]");
+  });
+});
+
+describe("saved provider accounts, the identifier already given, and signing in oneself (3 Dec)", () => {
+  const page = signInAsk({ ways: ["identifier_first", "password"], providers: ["Google", "Apple"] });
+
+  it("the question carries the saved accounts of providers the page offers, the identifier given, and the person's own way", () => {
+    const q = withSignInContext(page, {
+      accounts: [
+        { provider: "Google", account: "a•••@example.com" },
+        { provider: "Google", account: "a•••@example.com" },
+        { provider: "Microsoft", account: "a•••@example.org" },
+      ],
+      identifier: "a•••@example.com",
+      byPerson: true,
+    });
+    // Only a provider the page offers, each account once; the password asked alone, the form opening on it.
+    expect(q.accounts).toEqual([{ provider: "Google", account: "a•••@example.com" }]);
+    expect(q).toMatchObject({ identifier: "a•••@example.com", opensOn: "password", byPerson: true });
+    // It survives being stored and read back on every surface.
+    expect(parseSignInAsk(JSON.parse(JSON.stringify(q)))).toEqual(q);
+    // A page with no password field asks for no password: the identifier is not said.
+    expect(withSignInContext(signInAsk({ ways: ["phone_code"], providers: [] }), { identifier: "a•••@example.com" }).identifier).toBeUndefined();
+    // Nothing known beside the page: the field is the page's alone.
+    expect(withSignInContext(page, {})).toEqual(page);
+    // An account for a provider the page does not offer is no field.
+    expect(parseSignInAsk({ ...page, accounts: [{ provider: "Microsoft", account: "x" }] })).toBeNull();
+  });
+
+  it("words saying the person signs in themselves, the latest that speaks of signing in winning", () => {
+    for (const t of ["I'll sign in myself", "Let me log in in the browser, then carry on", "I will do the login on my own", "Open the site. Don't type my password anywhere", "do not enter anything on the sign-in page"]) expect(signsInThemselves([t]), t).toBe(true);
+    for (const t of ["sign in to my account and order the usual", "log in with my phone number and OTP", "Find a cafe that lets me sign in myself to its wifi?"]) expect(signsInThemselves([t]), t).toBe(t.startsWith("Find"));
+    expect(signsInThemselves(["I'll sign in myself", "use my email and password"])).toBe(false);
+    expect(signsInThemselves(["use my email and password", "actually I'll log in myself"])).toBe(true);
+    expect(signsInThemselves(["", "book a table"])).toBe(false);
+  });
+
+  it("the person's words naming a provider pick its saved account", () => {
+    expect(namesProvider("sign in with my Google account and book it", "Google")).toBe(true);
+    expect(namesProvider("Continue with Google", "Google")).toBe(true);
+    expect(namesProvider("use my saved google", "Google")).toBe(true);
+    expect(namesProvider("search Google for the cheapest one", "Google")).toBe(false);
+    expect(namesProvider("with my Apple ID", "Google")).toBe(false);
+    expect(providerOfSite("google.com")).toBe("Google");
+    expect(providerOfSite("live.com")).toBe("Microsoft");
+    expect(providerOfSite("example.com")).toBeNull();
+  });
+
+  it("each new answer takes only what the question offered", () => {
+    const q = withSignInContext(page, { accounts: [{ provider: "Google", account: "a•••@example.com" }] });
+    expect(signInAnswerProblem(q, { type: "saved_account", provider: "Google" })).toBeNull();
+    expect(signInAnswerProblem(q, { type: "saved_account", provider: "Apple" })).toMatch(/no saved Apple account/);
+    expect(signInAnswerProblem(page, { type: "saved_account", provider: "Google" })).toMatch(/no saved Google account/);
+    // An email or phone alone: only for a page that asks for it first.
+    expect(signInAnswerProblem(page, { type: "identifier" })).toBeNull();
+    expect(signInAnswerProblem(signInAsk({ ways: ["password"], providers: [] }), { type: "identifier" })).toMatch(/does not take an email or username first/);
+    // The password alone: only once an identifier was given in this sign-in.
+    expect(signInAnswerProblem(page, { type: "credentials", username: false })).toMatch(/Give the email, phone or username/);
+    expect(signInAnswerProblem(withSignInContext(page, { identifier: "a•••@example.com" }), { type: "credentials", username: false })).toBeNull();
+    expect(signInAnswerProblem(page, { type: "credentials", username: true })).toBeNull();
   });
 });
 

@@ -109,6 +109,15 @@ export interface SignInAsk {
   pageWords?: string;
   /** When nothing could be read: the page's own sign-in buttons ("Sign in with SSO"), each an answer in words. */
   choices?: string[];
+  /**
+   * The person's saved accounts with providers the page offers ("Google", "n•••@example.com"): offer them first; one
+   * picked is sent as `{type: "saved_account", provider}` and signs in through the site's "Continue with" button.
+   */
+  accounts?: Array<{ provider: string; account: string }>;
+  /** The email, phone or username the person already gave in this sign-in, masked: only the password is asked now. */
+  identifier?: string;
+  /** The person said they sign in themselves: open on the browser (the answer page's live view). */
+  byPerson?: true;
 }
 
 /** One answer a question offers: its words, and the answer to send when the person picks it, as it is. */
@@ -184,7 +193,22 @@ export function signInOf(q: Question | null | undefined): (SignInAsk & { unclear
   const asked = known(o["asked"]) && !ways.includes(o["asked"]) ? o["asked"] : undefined;
   const pageWords = typeof o["pageWords"] === "string" ? o["pageWords"] : undefined;
   const choices = Array.isArray(o["choices"]) ? [...new Set(o["choices"].filter((c): c is string => typeof c === "string" && c.trim() !== ""))] : [];
-  return { ways, providers, ...(opensOn ? { opensOn } : {}), ...(asked ? { asked } : {}), ...(pageWords ? { pageWords } : {}), ...(choices.length ? { choices } : {}), unclear: !ways.length && !providers.length };
+  const accounts = Array.isArray(o["accounts"])
+    ? o["accounts"].filter((a): a is { provider: string; account: string } => !!a && typeof a === "object" && typeof (a as Record<string, unknown>)["provider"] === "string" && typeof (a as Record<string, unknown>)["account"] === "string" && providers.includes((a as Record<string, string>)["provider"]!)).map((a) => ({ provider: a.provider, account: a.account }))
+    : [];
+  const identifier = typeof o["identifier"] === "string" && o["identifier"].trim() && ways.includes("password") ? o["identifier"] : undefined;
+  return {
+    ways,
+    providers,
+    ...(opensOn ? { opensOn } : {}),
+    ...(asked ? { asked } : {}),
+    ...(pageWords ? { pageWords } : {}),
+    ...(choices.length ? { choices } : {}),
+    ...(accounts.length ? { accounts } : {}),
+    ...(identifier ? { identifier } : {}),
+    ...(o["byPerson"] === true ? { byPerson: true as const } : {}),
+    unclear: !ways.length && !providers.length,
+  };
 }
 
 /** What a finished task found. */
@@ -275,10 +299,17 @@ export type Answer =
   | { type: "signup" }
   /** A code or a sign-in link. Sent here it reaches only the run's secret store (never the model, events or webhooks). */
   | { type: "code"; code: string }
-  /** A login for a sign-in question that takes one (`question.acceptsCredentials`); kept like a code. */
-  | { type: "credentials"; username: string; password: string; provider?: string }
+  /**
+   * A login for a sign-in question that takes one (`question.acceptsCredentials`); kept like a code. No `username`:
+   * only the password, for the identifier the person already gave in this sign-in (`signIn.identifier`).
+   */
+  | { type: "credentials"; username?: string; password: string; provider?: string }
+  /** One of the person's saved provider accounts the question offers (`signIn.accounts`). Nothing secret: fine in a chat. */
+  | { type: "saved_account"; provider: string }
   /** Sign in with no password: the phone number (sms) or email a one-time code goes to. */
   | { type: "code_login"; identifier: string; channel: "sms" | "email" }
+  /** An email or phone alone, for a page that asks for it first (`identifier_first`): what the site asks next is asked then. */
+  | { type: "identifier"; identifier: string }
   /** A payment question's way to pay: an option's id, "new_upi" (with `upi`), "approve" or "not_now". Card numbers go on `answerUrl` only. */
   | { type: "pay"; choice: string; upi?: string; save?: boolean };
 
