@@ -49,6 +49,13 @@ if (waiting.question) {
   const { resumed } = await pf.tasks.answer(t.id, waiting.question.id, "yes");
   if (resumed) await pf.tasks.wait(resumed.id);   // a paused task's question: a new task in the session picks it up
 }
+// In your own UI or chat: question.reply has the answers the app's card offers, each with the exact answer to send.
+const reply = waiting.question?.reply;   // { where: "chat" | "page" | "browser", options: [{ label, answer }], own? }
+if (reply?.where === "chat") {
+  const said = await askInYourUi(waiting.question!.message, reply.options.map((o) => o.label));   // yours
+  const picked = reply.options.find((o) => o.label === said);
+  await pf.tasks.answer(t.id, waiting.question!.id, picked ? picked.answer : { type: "text", text: said });
+}   // several things at once (reply.own.as "fields"): fieldsAnswer(question.fields, values) as the text
 // Codes and passwords: best entered by the person on waiting.answerUrl, never through your servers. Sent with answer()
 // ({ type: "code", code }), they reach only the run's secret store: never the model, events or webhooks.
 

@@ -27,6 +27,15 @@ T = TypeVar("T")
 QueryValue = Union[str, int, float, bool, None]
 
 
+def fields_answer(fields: Sequence[Mapping[str, Any]], values: Sequence[str]) -> str:
+    """A text question asking several things at once: every field's answer in one text, as the app sends it."""
+    lines = []
+    for i, f in enumerate(fields):
+        value = (values[i] if i < len(values) else "") or ""
+        lines.append(f"{i + 1}. {str(f.get('label', '')).strip()}\n   Answer: {value.strip() or '(leave this blank)'}")
+    return "\n".join(lines)
+
+
 def sign_in_of(question: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
     """A sign-in question's ways, checked, or None when the question is not a sign-in or carries none.
 

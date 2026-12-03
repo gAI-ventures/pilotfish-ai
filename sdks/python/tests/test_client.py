@@ -536,6 +536,19 @@ def test_sign_in_question_ways_read_from_a_task(mode: str) -> None:
     assert pilotfish.SIGN_IN_WAYS == ("password", "phone_code", "email_code", "identifier_first", "passkey")
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_a_questions_reply_gives_the_answer_each_option_sends(mode: str) -> None:
+    reply = {"where": "chat", "options": [{"label": "Allow", "answer": {"type": "yes"}}, {"label": "Don't allow", "answer": {"type": "no"}}]}
+    s = scripted(js(job(status="needs_input", question={"id": "q1", "kind": "authorize_site", "message": "Allow shop.example?", "reply": reply})), js({"ok": True}))
+    c = s.client(mode)
+    t = resolve(c.tasks.get("job_1"))
+    picked = next(o for o in t["question"]["reply"]["options"] if o["label"] == "Don't allow")
+    resolve(c.tasks.answer("job_1", t["question"]["id"], picked["answer"]))
+    assert s.calls[1].body == {"questionId": "q1", "answer": {"type": "no"}}
+    # As the app, the server and the TypeScript SDK join them.
+    assert pilotfish.fields_answer([{"label": "Dates "}, {"label": "Guests"}], ["4-6 Dec", ""]) == "1. Dates\n   Answer: 4-6 Dec\n2. Guests\n   Answer: (leave this blank)"
+
+
 def test_sign_in_of_checks_the_field_as_the_typescript_sdk_does() -> None:
     q = lambda s: {"id": "q1", "category": "login", "signIn": s}  # noqa: E731
     assert pilotfish.sign_in_of(q({"ways": ["password", "magic_wand", "password"], "providers": ["Apple", ""], "opensOn": "phone_code", "asked": "password"})) == {"ways": ["password"], "providers": ["Apple"], "unclear": False}

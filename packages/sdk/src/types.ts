@@ -111,6 +111,39 @@ export interface SignInAsk {
   choices?: string[];
 }
 
+/** One answer a question offers: its words, and the answer to send when the person picks it, as it is. */
+export interface ReplyOption {
+  label: string;
+  answer: Answer;
+  /** A line to show under it ("Saved on the site"). */
+  detail?: string;
+  /** The one to suggest (a payment's usual way). */
+  suggested?: true;
+}
+
+/**
+ * How a question is answered (`Question.reply`), the same as the app's card and the answer page offer it: show
+ * `options` as buttons or a numbered list and send the picked one's `answer`, with a box for the person's own words
+ * when `own` is set. `where`: `chat`, you may ask the person in your UI or chat; `page`, only they type it (a code, a
+ * password, a card), on `answerUrl`, never in a chat; `browser`, they do it in the live browser `answerUrl` shows, then
+ * `done`. `{type: "cancel"}` always stops waiting on the question.
+ */
+export interface QuestionReply {
+  where: "chat" | "page" | "browser";
+  options: ReplyOption[];
+  /**
+   * The person's own words are taken too, in a box named `label`. `as`: `text` sends `{type: "text", text}`; `fields`
+   * sends one `{type: "text"}` with every field's answer (`fieldsAnswer(question.fields, values)`); `upi` sends
+   * `{type: "pay", choice: "new_upi", upi}`.
+   */
+  own?: { label: string; as: "text" | "fields" | "upi" };
+}
+
+/** A text question asking several things at once: every field's answer in one text, as the app sends it. */
+export function fieldsAnswer(fields: ReadonlyArray<{ label: string }>, values: readonly string[]): string {
+  return fields.map((f, i) => `${i + 1}. ${f.label.trim()}\n   Answer: ${values[i]?.trim() || "(leave this blank)"}`).join("\n");
+}
+
 /** A question a task is waiting on (status `needs_input`). Codes and passwords are answered on `answerUrl`, never here. */
 export interface Question {
   id: string;
@@ -122,6 +155,10 @@ export interface Question {
   text?: string;
   question?: string;
   options?: string[];
+  /** How it is answered: the answers to offer, each with what to send, and where. See `QuestionReply`. */
+  reply?: QuestionReply;
+  /** Several things asked at once, in order, each with its likely answers. Answer them with `fieldsAnswer`. */
+  fields?: Array<{ label: string; options?: string[] }>;
   /** A sign-in (category `login`): the ways its page offers. Read it with `signInOf`, which checks it. */
   signIn?: SignInAsk;
   askedAt?: number;

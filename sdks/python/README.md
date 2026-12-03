@@ -78,6 +78,11 @@ done = pf.tasks.wait(t["id"])               # until it ends, or waits on a quest
   best entered by the person on the task's `answerUrl`, so they never pass through your servers; sent as an answer
   (`{"type": "code", "code": ...}`), they reach only the run's secret store, never the model, events or webhooks. A
   paused task's question is picked up by a new task in the same session: the return's `"resumed"` (wait on its `"id"`).
+- `task["question"]["reply"]` says how to answer it, as the app's card offers it: `where` (`chat`: ask the person in
+  your UI or chat; `page`: only they type it, a code, a password or a card, on `answerUrl`; `browser`: they act in the
+  live view, then `"done"`), `options` (each `label` to show and the `answer` dict to send as it is) and `own` (their
+  own words are taken too: `own["as"]` is `text`, `fields`, joined with
+  `pilotfish.fields_answer(question["fields"], values)`, or `upi`).
 - `pilotfish.sign_in_of(task["question"])` reads a sign-in question's ways, checked: `ways` (in the page's order, of
   `password`, `phone_code`, `email_code`, `identifier_first`, `passkey`), `providers` ("Google", done in the browser),
   `opensOn`, `asked` (a way the person asked for that the page does not offer) and `unclear`. They are read from the

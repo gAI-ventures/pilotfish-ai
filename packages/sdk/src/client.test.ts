@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { Pilotfish } from "./client.js";
 import { AuthenticationError, BadRequestError, ConflictError, ConnectionError, NotFoundError, PaymentRequiredError, PilotfishError, RateLimitError, ServerError, WaitTimeoutError } from "./errors.js";
 import { parseWebhook, signWebhook, verifyWebhook } from "./webhooks.js";
-import { SIGN_IN_WAYS, signInOf } from "./types.js";
+import { SIGN_IN_WAYS, fieldsAnswer, signInOf, type QuestionReply } from "./types.js";
 
 type Call = { method: string; url: URL; headers: Record<string, string>; body: unknown };
 
@@ -169,6 +169,20 @@ describe("webhooks", () => {
   it("matches the server's own signature (a fixed vector)", async () => {
     // HMAC-SHA256("secret", "1700000000.{}") as the server signs it (packages/server/src/webhooks.ts signWebhook).
     expect(await signWebhook("secret", "{}", 1_700_000_000)).toBe("t=1700000000,v1=b8569b78799ff9e3cbff0fc2d63a33a2b57f3282abd07c37ae5e8e7d79a5f163");
+  });
+});
+
+describe("a question's reply: the answers to offer and what each sends", () => {
+  it("sends the option the person picks as it is, and several answers as one text", async () => {
+    const reply: QuestionReply = { where: "chat", options: [{ label: "Allow", answer: { type: "yes" } }, { label: "Don't allow", answer: { type: "no" } }] };
+    const s = scripted([() => json(job({ status: "needs_input", question: { id: "q1", kind: "authorize_site", message: "Allow shop.example?", reply } })), () => json({ ok: true })]);
+    const c = s.client();
+    const t = await c.tasks.get("job_1");
+    const picked = t.question!.reply!.options.find((o) => o.label === "Don't allow")!;
+    await c.tasks.answer("job_1", t.question!.id, picked.answer);
+    expect(s.calls[1]!.body).toEqual({ questionId: "q1", answer: { type: "no" } });
+    // As the app and the server join them (question-reply.ts).
+    expect(fieldsAnswer([{ label: "Dates " }, { label: "Guests" }], ["4-6 Dec", ""])).toBe("1. Dates\n   Answer: 4-6 Dec\n2. Guests\n   Answer: (leave this blank)");
   });
 });
 

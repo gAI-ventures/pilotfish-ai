@@ -90,6 +90,33 @@ class SignInAsk(TypedDict, total=False):
     choices: List[str]
 
 
+class ReplyOption(TypedDict, total=False):
+    """One answer a question offers: its words, and the answer to send when the person picks it, as it is."""
+
+    label: str
+    answer: Dict[str, Any]
+    #: A line to show under it ("Saved on the site").
+    detail: str
+    #: The one to suggest (a payment's usual way).
+    suggested: bool
+
+
+class QuestionReply(TypedDict, total=False):
+    """How a question is answered, as the app's card and the answer page offer it.
+
+    Show ``options`` as buttons or a numbered list and send the picked one's ``answer``; with ``own``, a box for the
+    person's own words: ``own["as"]`` ``text`` sends ``{"type": "text", "text": ...}``, ``fields`` one text with every
+    field's answer (``fields_answer(question["fields"], values)``), ``upi`` ``{"type": "pay", "choice": "new_upi",
+    "upi": ...}``. ``where``: ``chat``, you may ask the person in your UI or chat; ``page``, only they type it (a code,
+    a password, a card), on ``answerUrl``, never in a chat; ``browser``, they do it in the live browser ``answerUrl``
+    shows, then ``done``. ``{"type": "cancel"}`` always stops waiting on the question.
+    """
+
+    where: str
+    options: List[ReplyOption]
+    own: Dict[str, str]
+
+
 class Question(TypedDict, total=False):
     """A question a task is waiting on (status ``needs_input``). Codes and passwords are answered on ``answerUrl``."""
 
@@ -101,6 +128,10 @@ class Question(TypedDict, total=False):
     text: str
     question: str
     options: List[str]
+    #: How it is answered: the answers to offer, each with what to send, and where. See ``QuestionReply``.
+    reply: QuestionReply
+    #: Several things asked at once, in order, each with its likely answers. Answer them with ``fields_answer``.
+    fields: List[Dict[str, Any]]
     #: A sign-in (category ``login``): the ways its page offers.
     signIn: SignInAsk
     askedAt: int

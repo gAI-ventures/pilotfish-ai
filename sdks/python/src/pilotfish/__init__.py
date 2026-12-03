@@ -5,7 +5,7 @@
 """
 
 from . import types
-from ._core import CONTINUE_TEXT, DEFAULT_BASE_URL, DownloadedFile, Page, sign_in_of
+from ._core import CONTINUE_TEXT, DEFAULT_BASE_URL, DownloadedFile, Page, fields_answer, sign_in_of
 from .types import SIGN_IN_WAYS
 from ._version import __version__
 from .client import (
@@ -67,6 +67,7 @@ __all__ = [
     "CONTINUE_TEXT",
     "SIGN_IN_WAYS",
     "sign_in_of",
+    "fields_answer",
     "LocalBrowser",
     "LocalQuestion",
     "LocalToolError",
