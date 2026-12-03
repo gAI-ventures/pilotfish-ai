@@ -90,18 +90,22 @@ describe("Pilotfish (hosted client)", () => {
 
   it("answers, messages, follows up, continues and cancels with the API's bodies", async () => {
     const ok = () => json({ ok: true });
-    const s = scripted([ok, ok, ok, () => json(job({ id: "job_2" }), 201), () => json(job({ id: "job_3" }), 201), ok]);
+    // A paused task's question is picked up by a new task in the session: answer() gives it back to wait on.
+    const resumed = () => json({ ok: true, resumed: job({ id: "job_5" }) }, 202);
+    const s = scripted([ok, ok, resumed, ok, () => json(job({ id: "job_2" }), 201), () => json(job({ id: "job_3" }), 201), ok]);
     const c = s.client();
-    await c.tasks.answer("job_1", "q1", "yes");
+    expect(await c.tasks.answer("job_1", "q1", "yes")).toEqual({ ok: true });
     await c.tasks.answer("job_1", "q2", "the blue one");
+    expect((await c.tasks.answer("job_1", "q3", "resend")).resumed?.id).toBe("job_5");
     await c.tasks.message("job_1", "use the cheaper one");
     await c.tasks.followUp("job_1", { text: "now the chair", region: "us" });
     await c.tasks.continue("job_1");
     await c.tasks.cancel("job_1");
-    expect(s.calls.map((x) => `${x.method} ${x.url.pathname}`)).toEqual(["POST /jobs/job_1/answer", "POST /jobs/job_1/answer", "POST /jobs/job_1/message", "POST /jobs/job_1/followup", "POST /jobs/job_1/followup", "DELETE /jobs/job_1"]);
+    expect(s.calls.map((x) => `${x.method} ${x.url.pathname}`)).toEqual(["POST /jobs/job_1/answer", "POST /jobs/job_1/answer", "POST /jobs/job_1/answer", "POST /jobs/job_1/message", "POST /jobs/job_1/followup", "POST /jobs/job_1/followup", "DELETE /jobs/job_1"]);
     expect(s.calls.map((x) => x.body)).toEqual([
       { questionId: "q1", answer: { type: "yes" } },
       { questionId: "q2", answer: { type: "text", text: "the blue one" } },
+      { questionId: "q3", answer: { type: "resend" } },
       { text: "use the cheaper one" },
       { text: "now the chair", region: "us" },
       { text: "Continue the task from where you left off." },

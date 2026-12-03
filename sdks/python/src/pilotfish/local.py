@@ -222,7 +222,7 @@ class LocalBrowser:
     def actions(self, steps: Sequence[Mapping[str, Any]], snapshot: Optional[bool] = None) -> ToolResult:
         """Up to 30 steps in one call (a form's fields and its submit): ``{"action": "click", "ref"}``,
         ``{"action": "type", "ref", "text", "submit"?}``, ``{"action": "select", "ref", "values"}``,
-        ``{"action": "press", "key"}``, ``{"action": "scroll", "direction"}``, ``{"action": "wait", "seconds", "until"?, "gone"?}``."""
+        ``{"action": "press", "key"}``, ``{"action": "scroll", "direction"}``, ``{"action": "wait", "seconds"}`` (a wait for text is ``wait``, not a step)."""
         return self.call("browser_actions", _args(actions=[dict(s) for s in steps], snapshot=snapshot))
 
     def query(self, expression: str, schema: Optional[Mapping[str, Any]] = None) -> ToolResult:

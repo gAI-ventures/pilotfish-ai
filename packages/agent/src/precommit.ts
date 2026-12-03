@@ -183,7 +183,7 @@ export function personWordsOf(task: string): PersonWords {
     newest = newest.slice(0, heard).trim();
   }
   // A host's own lines after the message (a search's notes, WHERE THE PERSON IS) are not their words.
-  newest = newest.replace(/\n\n(?:WHERE THE PERSON IS|A WEB SEARCH BEFORE THIS RUN)[\s\S]*$/, "").trim();
+  newest = newest.replace(/\n\n(?:WHERE THE PERSON IS|FILES IN THIS SESSION|A WEB SEARCH BEFORE THIS RUN)[\s\S]*$/, "").trim();
   return { newest, ...(earlier.length ? { earlier } : {}), ...(during.length ? { during } : {}), ...(answers.length ? { answers } : {}) };
 }
 

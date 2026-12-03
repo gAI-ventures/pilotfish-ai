@@ -246,10 +246,14 @@ export class Tasks {
     return this.followUp(id, CONTINUE_TEXT);
   }
 
-  /** Answer the task's open question (`task.question.id`). Codes and passwords go on its `answerUrl`, never here. */
-  async answer(id: string, questionId: string, answer: Answer | "yes" | "no" | "done" | "cancel" | "skip" | (string & {})): Promise<void> {
-    const a: Answer = typeof answer === "string" ? (["yes", "no", "done", "cancel", "skip"].includes(answer) ? ({ type: answer } as Answer) : { type: "text", text: answer }) : answer;
-    await this.c.request("POST", `/jobs/${enc(id)}/answer`, { body: { questionId, answer: a } });
+  /**
+   * Answer the task's open question (`task.question.id`). Codes and passwords are best entered by the person on its
+   * `answerUrl`, so they never pass through your servers; sent here, they reach only the run's secret store. A paused
+   * task's question (`task.paused`) is picked up by a new task in the same session: `resumed` is that task, to wait on.
+   */
+  async answer(id: string, questionId: string, answer: Answer | "yes" | "no" | "done" | "cancel" | "skip" | "resend" | "signup" | (string & {})): Promise<{ ok: true; resumed?: Task }> {
+    const a: Answer = typeof answer === "string" ? (["yes", "no", "done", "cancel", "skip", "resend", "signup"].includes(answer) ? ({ type: answer } as Answer) : { type: "text", text: answer }) : answer;
+    return this.c.request("POST", `/jobs/${enc(id)}/answer`, { body: { questionId, answer: a } });
   }
 
   /** Tell a running task something in the person's words; it reads it before its next step. */
@@ -411,8 +415,8 @@ export class SavedTasks {
   async delete(id: string): Promise<void> {
     await this.c.request("DELETE", `/saved-tasks/${enc(id)}`);
   }
-  /** Run it, with changes for this run only. */
-  run(id: string, o: Record<string, unknown> & { extraInstructions?: string; startUrl?: string | null; region?: string | null; sites?: string[]; stealth?: boolean; solve?: boolean; outputSchema?: Record<string, unknown> | null } = {}): Promise<Task> {
+  /** Run it, with changes for this run only (only these: the API refuses any other field). */
+  run(id: string, o: { extraInstructions?: string; startUrl?: string | null; region?: string | null; sites?: string[]; stealth?: boolean; solve?: boolean; outputSchema?: Record<string, unknown> | null } = {}): Promise<Task> {
     return this.c.request("POST", `/saved-tasks/${enc(id)}/run`, { body: o });
   }
 }

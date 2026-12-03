@@ -227,6 +227,17 @@ export interface ConsentWatcher {
   waitForConsent(page: Page, timeoutMs?: number): Promise<{ outcome: string; cmp: string | null }>;
 }
 
+/** The tools the agent's page notes name (AgentOptions.noteTools): to wait, look again, read text, take a screenshot, act by coordinates. */
+export interface PageNoteTools {
+  wait: string;
+  read: string;
+  text: string;
+  screenshot: string;
+  pointer: string | null;
+}
+/** The agent's own tool names, as its page notes give them by default. */
+export const PAGE_NOTE_TOOLS: PageNoteTools = { wait: "wait", read: "read_page", text: "get_text", screenshot: "screenshot", pointer: "click_xy / drag / type_text" };
+
 export interface AgentOptions {
   model?: string;
   /** Effort for the actor. Default "medium" (Opus 5.5 default); raise for hard tasks. */
@@ -424,6 +435,13 @@ export interface AgentOptions {
   webmcp?: boolean;
   /** The tool name the PAGE TOOLS line tells the model to call (default "page_tool"; the open MCP: browser_page_tool). */
   pageToolCall?: string;
+  /**
+   * The tools the page notes name (a PDF, a large canvas, a page still loading or showing nothing), when the host's
+   * tools are not the agent's own: the open MCP's client has browser_wait, browser_snapshot… and no read_page.
+   * `pointer` null: no tool acts on a canvas by coordinates, so the canvas note only says to look at it. Default: the
+   * agent's names (`PAGE_NOTE_TOOLS`).
+   */
+  noteTools?: PageNoteTools;
   /**
    * Called when the run stalls (repeated or ineffective actions, failures in a row, most of the
    * step budget used). Return a model to hand the session to, or null to carry on. With `handoff`
@@ -3956,13 +3974,14 @@ export class Agent {
   /** Tell the model when a page is still loading or renders nothing, instead of handing it an empty tree. */
   private async withLoadNote(text: string): Promise<string> {
     const { readyState, pendingRequests, contentType } = await this.page.loadState();
+    const t = this.opts.noteTools ?? PAGE_NOTE_TOOLS;
     const notes: string[] = [];
-    if (contentType === "application/pdf") notes.push("(this tab shows a PDF document: read it with get_text)");
+    if (contentType === "application/pdf") notes.push(`(this tab shows a PDF document: read it with ${t.text})`);
     const vp = this.lastSnapshot?.viewport;
     const canvas = vp && this.lastSnapshot!.nodes.find((n) => n.tag === "canvas" && n.visible && n.rect && n.rect.width * n.rect.height >= 0.25 * vp.width * vp.height);
-    if (canvas && this.enabled.has("screenshot")) notes.push("(a large <canvas> is on this page: what it draws is not in this tree; take a screenshot and use click_xy / drag / type_text on it)");
-    if (readyState !== "complete") notes.push(`(page still loading: readyState=${readyState}, ${pendingRequests} request(s) pending; consider wait 2-3s and read_page)`);
-    if (!text.trim()) notes.push("(nothing visible or interactive was found; the page may be blank, still loading, or drawn on a canvas. Try wait, read_page, or screenshot.)");
+    if (canvas && this.enabled.has("screenshot")) notes.push(`(a large <canvas> is on this page: what it draws is not in this tree; ${t.pointer ? `take a screenshot and use ${t.pointer} on it` : `${t.screenshot} shows it`})`);
+    if (readyState !== "complete") notes.push(`(page still loading: readyState=${readyState}, ${pendingRequests} request(s) pending; consider ${t.wait} 2-3s and ${t.read})`);
+    if (!text.trim()) notes.push(`(nothing visible or interactive was found; the page may be blank, still loading, or drawn on a canvas. Try ${t.wait}, ${t.read}, or ${t.screenshot}.)`);
     const tools = this.pageToolsNote();
     if (tools) notes.push(tools);
     return notes.length ? `${notes.join("\n")}\n${text}` : text;

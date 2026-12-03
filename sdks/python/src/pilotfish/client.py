@@ -231,11 +231,13 @@ class Tasks:
         trailing underscore since ``continue`` is a Python keyword.)"""
         return self.follow_up(id, CONTINUE_TEXT)
 
-    def answer(self, id: str, question_id: str, answer: AnswerInput) -> None:
+    def answer(self, id: str, question_id: str, answer: AnswerInput) -> Dict[str, Any]:
         """Answer the task's open question (``task["question"]["id"]``): ``"yes"``, ``"no"``, ``"done"``, ``"cancel"``,
-        any other text, or an answer dict (``{"type": "code", "code": ...}``). Codes and passwords go on its
-        ``answerUrl``, never here."""
-        self._c.request("POST", f"/jobs/{enc(id)}/answer", _core.answer_body(question_id, answer))
+        ``"skip"``, ``"resend"``, ``"signup"``, any other text, or an answer dict (``{"type": "code", "code": ...}``).
+        Codes and passwords are best entered by the person on its ``answerUrl``, so they never pass through your
+        servers; sent here, they reach only the run's secret store. Returns ``{"ok": True}``; a paused task's question (``task["paused"]``) is picked up
+        by a new task in the same session, given as ``"resumed"`` (wait on its ``"id"``)."""
+        return self._c.request("POST", f"/jobs/{enc(id)}/answer", _core.answer_body(question_id, answer))
 
     def message(self, id: str, text: str) -> None:
         """Tell a running task something in the person's words; it reads it before its next step."""
@@ -571,8 +573,8 @@ class AsyncTasks:
     async def continue_(self, id: str) -> Task:
         return await self.follow_up(id, CONTINUE_TEXT)
 
-    async def answer(self, id: str, question_id: str, answer: AnswerInput) -> None:
-        await self._c.request("POST", f"/jobs/{enc(id)}/answer", _core.answer_body(question_id, answer))
+    async def answer(self, id: str, question_id: str, answer: AnswerInput) -> Dict[str, Any]:
+        return await self._c.request("POST", f"/jobs/{enc(id)}/answer", _core.answer_body(question_id, answer))
 
     async def message(self, id: str, text: str) -> None:
         await self._c.request("POST", f"/jobs/{enc(id)}/message", {"text": text})

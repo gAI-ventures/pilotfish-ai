@@ -169,12 +169,22 @@ class TaskEvent(TypedDict, total=False):
 
 
 class Answer(TypedDict, total=False):
-    """An answer to a task's question: ``{"type": "yes"|"no"|"done"|"skip"|"cancel"|"text"|"code", ...}``."""
+    """An answer to a task's question: ``{"type": "yes"|"no"|"done"|"skip"|"cancel"|"resend"|"signup"|"text"|"code"|
+    "credentials"|"code_login"|"pay", ...}``. A code or login sent here reaches only the run's secret store (never the
+    model, events or webhooks); a payment's card numbers go on ``answerUrl`` only."""
 
-    type: Literal["yes", "no", "done", "skip", "cancel", "text", "code"]
+    type: Literal["yes", "no", "done", "skip", "cancel", "resend", "signup", "text", "code", "credentials", "code_login", "pay"]
     text: str
     code: str
     reason: str
+    username: str
+    password: str
+    provider: str
+    identifier: str
+    channel: Literal["sms", "email"]
+    choice: str
+    upi: str
+    save: bool
 
 
 class SessionFile(TypedDict, total=False):
@@ -313,6 +323,7 @@ class SavedTaskOptions(TypedDict, total=False):
     region: str
     sites: List[str]
     login: str
+    accounts: Dict[str, str]
     preApproved: PreApproved
     model: str
     allowedHosts: List[str]

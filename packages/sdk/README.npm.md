@@ -45,8 +45,12 @@ for await (const event of pf.tasks.stream(t.id)) console.log(event.type);   // e
 
 await pf.tasks.message(t.id, "make it 8:30 instead");     // read before its next step
 const waiting = await pf.tasks.wait(t.id);
-if (waiting.question) await pf.tasks.answer(t.id, waiting.question.id, "yes");
-// Codes and passwords are never sent through the API: the person enters them on waiting.answerUrl.
+if (waiting.question) {
+  const { resumed } = await pf.tasks.answer(t.id, waiting.question.id, "yes");
+  if (resumed) await pf.tasks.wait(resumed.id);   // a paused task's question: a new task in the session picks it up
+}
+// Codes and passwords: best entered by the person on waiting.answerUrl, never through your servers. Sent with answer()
+// ({ type: "code", code }), they reach only the run's secret store: never the model, events or webhooks.
 
 // A sign-in question names the ways the site's page offers, read from the live page: show those and no others.
 const signIn = signInOf(waiting.question);   // import { signInOf } from "@gaiventures/pilotfish"

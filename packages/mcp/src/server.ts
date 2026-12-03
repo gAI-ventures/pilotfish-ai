@@ -258,6 +258,17 @@ export const Inputs = {
 const DOCS = "https://pilotfish.gai.ventures/docs";
 
 /**
+ * A reply with a note after it (NEEDS A PERSON, a page that could not be verified, a nudge), as a text block of its own.
+ * Clients join a reply's text blocks with nothing between them, so a note that does not start on a line of its own
+ * ran on from the snapshot's last element ("…Pricing</a>NEEDS A PERSON"): it starts after a blank line.
+ */
+export function appendNote(r: CallToolResult, note: string): CallToolResult {
+  const last = r.content.at(-1);
+  const sep = last?.type === "text" && last.text && !last.text.endsWith("\n\n") ? (last.text.endsWith("\n") ? "\n" : "\n\n") : "";
+  return { ...r, content: [...r.content, { type: "text", text: sep + note }] };
+}
+
+/**
  * A page browser_get_text was asked to open and read that failed to load: every line that says what happened and what
  * to do (not found, blocked, a bot check, a person needed, a load error, the failed-addresses NOTE), without the page's
  * EVIDENCE block (where it landed, its title, elements and text added or removed), which only describes the failure
@@ -416,7 +427,7 @@ export function createMcpServer(opts: PilotfishMcpOptions = {}): PilotfishMcp {
     }
     return o;
   };
-  const withNote = (r: CallToolResult, note: string): CallToolResult => ({ ...r, content: [...r.content, { type: "text", text: note }] });
+  const withNote = appendNote;
   /** Whether each of the last NAV_WINDOW navigations failed (an error, a block or a bot check), and navigations since the last nudge. */
   const recentNavs: boolean[] = [];
   let sinceNudge = NAV_WINDOW;

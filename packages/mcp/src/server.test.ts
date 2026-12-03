@@ -9,7 +9,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { ActOutcome } from "@pilotfish/agent";
 import { configFromEnv } from "./config.js";
-import { createMcpServer, failedRead, Inputs, isBotWall, MAX_BATCH_STEPS, NAV_TEXT_CHARS, slimNavEvidence, type PilotfishMcp } from "./server.js";
+import { appendNote, createMcpServer, failedRead, Inputs, isBotWall, MAX_BATCH_STEPS, NAV_TEXT_CHARS, slimNavEvidence, type PilotfishMcp } from "./server.js";
 import { VERSION } from "./version.js";
 
 const TOOLS = [
@@ -854,6 +854,20 @@ describe("slimNavEvidence: a navigation's evidence beside the page's own text (2
     expect(slimNavEvidence(ev)).toBe(
       ["EVIDENCE:", "- navigated: https://a.example/ → https://b.example/x", '- title: "A" → "B"', '- page heading: "Results"', '- dialog opened: "Accept cookies?"', "", "(page still loading: readyState=interactive, 29 request(s) pending; consider wait 2-3s and read_page)"].join("\n"),
     );
+  });
+});
+
+describe("appendNote: a note after a reply starts on a line of its own", () => {
+  // Clients join a reply's text blocks with nothing between them (Claude Code showed "…Pricing</a>NEEDS A PERSON").
+  const joined = (r: CallToolResult) => r.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+  it("after a snapshot's last element, a blank line; after a line end, one more; after a blank line or an image, nothing", () => {
+    const page = { content: [{ type: "text" as const, text: "PAGE SNAPSHOT:\n[e7]<a>Pricing" }] };
+    expect(joined(appendNote(page, "NEEDS A PERSON (login): …"))).toBe("PAGE SNAPSHOT:\n[e7]<a>Pricing\n\nNEEDS A PERSON (login): …");
+    expect(joined(appendNote({ content: [{ type: "text", text: "done\n" }] }, "NOTE"))).toBe("done\n\nNOTE");
+    expect(joined(appendNote({ content: [{ type: "text", text: "done\n\n" }] }, "NOTE"))).toBe("done\n\nNOTE");
+    expect(appendNote({ content: [{ type: "image", data: "", mimeType: "image/jpeg" }] }, "NOTE").content.at(-1)).toEqual({ type: "text", text: "NOTE" });
+    // Still a block of its own: a client that shows blocks apart sees the note whole.
+    expect(appendNote(page, "NOTE").content).toHaveLength(2);
   });
 });
 

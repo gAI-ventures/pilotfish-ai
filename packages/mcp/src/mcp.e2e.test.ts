@@ -409,6 +409,9 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
       if (u.startsWith("/stays")) return void res.end(staysHtml(new URL(u, "http://x").searchParams));
       if (u.startsWith("/shop")) return void res.end(shopHtml(new URL(u, "http://x").searchParams));
       if (u.startsWith("/tabs")) return void res.end(TABS_HTML);
+      // Nothing to show, and a page drawn on a canvas: the page notes name this server's tools.
+      if (u.startsWith("/nothing")) return void res.end("<!doctype html><html><body></body></html>");
+      if (u.startsWith("/canvas")) return void res.end('<!doctype html><html><body style="margin:0"><canvas width="1200" height="800" style="width:100vw;height:100vh"></canvas></body></html>');
       if (u.startsWith("/spa")) return void res.end(SPA_HTML);
       if (u.startsWith("/batch")) return void res.end(batchHtml(new URL(u, "http://x").searchParams.get("mode") ?? "dialog"));
       if (u.startsWith("/fields")) return void res.end(FIELDS_HTML);
@@ -643,6 +646,14 @@ describe.skipIf(!E2E)("mcp server e2e", () => {
     expect(clicked).toContain("/results#r30");
     // Any hint for more names this server's tools, never the agent's own.
     expect(nav + three + seen).not.toMatch(/read_page\(rootRef\)|use find\(\)/);
+  });
+
+  it("the page notes (nothing shown, a canvas) name this server's tools, never the agent's read_page or click_xy", async () => {
+    const empty = textOf(await client.callTool({ name: "browser_navigate", arguments: { url: `${origin}/nothing` } }));
+    expect(empty).toContain("Try browser_wait, browser_snapshot, or browser_screenshot.");
+    const canvas = textOf(await client.callTool({ name: "browser_navigate", arguments: { url: `${origin}/canvas` } }));
+    expect(canvas).toContain("a large <canvas> is on this page: what it draws is not in this tree; browser_screenshot shows it");
+    expect(empty + canvas).not.toMatch(/\b(read_page|click_xy|type_text|get_text)\b/);
   });
 
   it("a page only a person can pass says so in the result; browser_resume waits for them and goes on (4 Nov)", async () => {

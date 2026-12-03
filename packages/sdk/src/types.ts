@@ -33,7 +33,7 @@ export interface TaskRequest {
   sites?: string[];
   /** Which of your accounts on those sites. */
   login?: string;
-  /** Which account on each site: `{"linkedin.com": "work"}` (`""` the main one). */
+  /** Which account on each site: `{"shop.example": "work"}` (`""` the main one). */
   accounts?: Record<string, string>;
   /** In a shared project: run as this identity (`idn_…`). */
   identity?: string;
@@ -231,7 +231,16 @@ export type Answer =
   | { type: "skip" }
   | { type: "cancel"; reason?: string }
   | { type: "text"; text: string }
-  | { type: "code"; code: string };
+  | { type: "resend" }
+  | { type: "signup" }
+  /** A code or a sign-in link. Sent here it reaches only the run's secret store (never the model, events or webhooks). */
+  | { type: "code"; code: string }
+  /** A login for a sign-in question that takes one (`question.acceptsCredentials`); kept like a code. */
+  | { type: "credentials"; username: string; password: string; provider?: string }
+  /** Sign in with no password: the phone number (sms) or email a one-time code goes to. */
+  | { type: "code_login"; identifier: string; channel: "sms" | "email" }
+  /** A payment question's way to pay: an option's id, "new_upi" (with `upi`), "approve" or "not_now". Card numbers go on `answerUrl` only. */
+  | { type: "pay"; choice: string; upi?: string; save?: boolean };
 
 /** A file of a task's session (attached, or downloaded by the run). */
 export interface SessionFile {
@@ -373,6 +382,8 @@ export interface SavedTaskOptions {
   region?: string;
   sites?: string[];
   login?: string;
+  /** Which account on each site: `{"shop.example": "work"}` (`""` the main one). */
+  accounts?: Record<string, string>;
   preApproved?: PreApproved;
   model?: string;
   allowedHosts?: string[];

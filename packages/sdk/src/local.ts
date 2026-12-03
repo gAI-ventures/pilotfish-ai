@@ -68,7 +68,7 @@ export interface LocalOptions {
 
 type Expect = { text?: string; gone?: string; url?: string; in?: string; within?: number };
 type ActOpts = { snapshot?: boolean; expect?: Expect; escalate?: boolean };
-/** One step of `actions`: `{action: "click", ref}`, `{action: "type", ref, text, submit?}`, `{action: "select", ref, values}`, `{action: "press", key}`, `{action: "scroll", direction}`, `{action: "wait", seconds, until?, gone?}`. */
+/** One step of `actions`: `{action: "click", ref}`, `{action: "type", ref, text, submit?}`, `{action: "select", ref, values}`, `{action: "press", key}`, `{action: "scroll", direction}`, `{action: "wait", seconds}` (a wait for text is `wait`, not a step). */
 export type Step = { action: "click" | "type" | "select" | "press" | "scroll" | "wait"; [key: string]: unknown };
 
 interface Pending {

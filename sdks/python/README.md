@@ -74,8 +74,10 @@ done = pf.tasks.wait(t["id"])               # until it ends, or waits on a quest
 - `tasks.continue_(id)` carries a paused task on (`paused: True`, `next: "continue"`), as the app's Continue does.
   (The trailing underscore is because `continue` is a Python keyword.)
 - `tasks.answer(id, question_id, answer)` answers the open question (`task["question"]["id"]`): `"yes"`, `"no"`,
-  `"done"`, `"cancel"`, any other text, or an answer dict. Codes and passwords go on the task's `answerUrl`, never
-  through the API.
+  `"done"`, `"cancel"`, `"skip"`, `"resend"`, `"signup"`, any other text, or an answer dict. Codes and passwords are
+  best entered by the person on the task's `answerUrl`, so they never pass through your servers; sent as an answer
+  (`{"type": "code", "code": ...}`), they reach only the run's secret store, never the model, events or webhooks. A
+  paused task's question is picked up by a new task in the same session: the return's `"resumed"` (wait on its `"id"`).
 - `pilotfish.sign_in_of(task["question"])` reads a sign-in question's ways, checked: `ways` (in the page's order, of
   `password`, `phone_code`, `email_code`, `identifier_first`, `passkey`), `providers` ("Google", done in the browser),
   `opensOn`, `asked` (a way the person asked for that the page does not offer) and `unclear`. They are read from the
@@ -286,7 +288,7 @@ with LocalBrowser.start() as b:
 ```
 
 Tools: `navigate(url, snapshot=, expect=, escalate=)`, `snapshot(whole_page=False)`, `click(ref)`,
-`type(ref, text, submit=)`, `select(ref, values)`, `upload(ref, files)` (files from `upload_dir`, by name), `press(key)`, `scroll(direction)`, `actions(steps)` (up to 10 in
+`type(ref, text, submit=)`, `select(ref, values)`, `upload(ref, files)` (files from `upload_dir`, by name), `press(key)`, `scroll(direction)`, `actions(steps)` (up to 30 in
 one call), `query(expression, schema=)` (`.value`), `find(query)`, `get_text(max_chars=, selector=, offset=, mode=, url=)`,
 `screenshot()` (JPEG bytes), `wait(seconds, until=, gone=, in_=)`, `resume(timeout_s=)`,
 `search(query, max_results=, site=)` (the web, without the browser), `tabs(switch_to=)`,

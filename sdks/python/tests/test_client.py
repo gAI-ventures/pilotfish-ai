@@ -279,17 +279,21 @@ def test_run_creates_then_waits(mode: str) -> None:
 @pytest.mark.parametrize("mode", MODES)
 def test_answers_messages_follows_up_continues_and_cancels_with_the_apis_bodies(mode: str) -> None:
     ok = js({"ok": True})
-    s = scripted(ok, ok, ok, ok, js(job(id="job_2"), 201), js(job(id="job_3"), 201), js(job(id="job_4"), 201), ok)
+    # A paused task's question is picked up by a new task in the session: answer() gives it back to wait on.
+    resumed = js({"ok": True, "resumed": job(id="job_5", status="queued")}, 202)
+    s = scripted(ok, ok, ok, resumed, ok, js(job(id="job_2"), 201), js(job(id="job_3"), 201), js(job(id="job_4"), 201), ok)
     c = s.client(mode)
-    assert resolve(c.tasks.answer("job_1", "q1", "yes")) is None
+    assert resolve(c.tasks.answer("job_1", "q1", "yes")) == {"ok": True}
     resolve(c.tasks.answer("job_1", "q2", "the blue one"))
     resolve(c.tasks.answer("job_1", "q3", {"type": "code", "code": "123"}))
+    assert resolve(c.tasks.answer("job_1", "q4", "resend"))["resumed"]["id"] == "job_5"
     resolve(c.tasks.message("job_1", "use the cheaper one"))
     resolve(c.tasks.follow_up("job_1", {"text": "now the chair", "region": "us"}))
     resolve(c.tasks.follow_up("job_1", "and a table", region="in"))
     resolve(c.tasks.continue_("job_1"))
     resolve(c.tasks.cancel("job_1"))
     assert [f"{x.method} {x.url.path}" for x in s.calls] == [
+        "POST /jobs/job_1/answer",
         "POST /jobs/job_1/answer",
         "POST /jobs/job_1/answer",
         "POST /jobs/job_1/answer",
@@ -303,6 +307,7 @@ def test_answers_messages_follows_up_continues_and_cancels_with_the_apis_bodies(
         {"questionId": "q1", "answer": {"type": "yes"}},
         {"questionId": "q2", "answer": {"type": "text", "text": "the blue one"}},
         {"questionId": "q3", "answer": {"type": "code", "code": "123"}},
+        {"questionId": "q4", "answer": {"type": "resend"}},
         {"text": "use the cheaper one"},
         {"text": "now the chair", "region": "us"},
         {"text": "and a table", "region": "in"},

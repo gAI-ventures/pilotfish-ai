@@ -21,7 +21,7 @@ DEFAULT_BASE_URL = "https://pilotfish-be.gai.ventures"
 CONTINUE_TEXT = "Continue the task from where you left off."
 ENDED = frozenset({"done", "failed", "cancelled"})
 USER_AGENT = f"pilotfish-sdk-python/{__version__}"
-SHORT_ANSWERS = ("yes", "no", "done", "cancel", "skip")
+SHORT_ANSWERS = ("yes", "no", "done", "cancel", "skip", "resend", "signup")
 
 T = TypeVar("T")
 QueryValue = Union[str, int, float, bool, None]
@@ -219,7 +219,8 @@ def body(base: Any, fields: Mapping[str, Any], key: Optional[str] = None) -> Dic
 
 
 def answer_body(question_id: str, answer: Any) -> Dict[str, Any]:
-    """``"yes"``, ``"no"``, ``"done"``, ``"cancel"`` and ``"skip"`` are those answers; any other string is a text answer."""
+    """``"yes"``, ``"no"``, ``"done"``, ``"cancel"``, ``"skip"``, ``"resend"`` and ``"signup"`` are those answers; any
+    other string is a text answer."""
     if isinstance(answer, str):
         a: Any = {"type": answer} if answer in SHORT_ANSWERS else {"type": "text", "text": answer}
     else:

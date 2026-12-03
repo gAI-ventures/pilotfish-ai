@@ -663,6 +663,8 @@ export class BrowserSession {
       snapshotMoreHint: "browser_scroll for the next screen, browser_get_text for the page's text, or browser_snapshot (whole_page) for every element",
       // A page's WebMCP tools are listed with its snapshot, for browser_page_tool (enabled once a page offers one).
       pageToolCall: "browser_page_tool",
+      // The page notes (still loading, nothing shown, a PDF, a canvas) name this server's tools, not the agent's.
+      noteTools: { wait: "browser_wait", read: "browser_snapshot", text: "browser_get_text", screenshot: "browser_screenshot", pointer: null },
       // browser_upload: files from the upload folder, by name (the model never gives a path). The map is refilled before
       // each upload, so upload_file stays on even while the folder is empty.
       ...(this.config.uploadDir ? { files: this.uploads, enableUpload: true } : {}),
