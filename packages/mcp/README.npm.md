@@ -15,6 +15,8 @@ It needs Node.js 22 or newer and Chrome, Edge or Chromium.
 claude mcp add pilotfish -- npx -y @gaiventures/pilotfish-mcp
 ```
 
+Or have your agent set it up: tell it `Read https://pilotfish.gai.ventures/SKILL.md and set up pilotfish for me.`
+
 Setup for other clients is below. To have whole tasks done for you in pilotfish's cloud browser instead, signed in
 with your saved logins, see "Local or managed?" below.
 

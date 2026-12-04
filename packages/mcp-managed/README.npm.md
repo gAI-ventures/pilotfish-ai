@@ -22,6 +22,8 @@ Then run `/mcp` in Claude Code and sign in. Any client that takes a URL connects
 `https://pilotfish-be.gai.ventures/mcp`, by signing in or with an API key. This npm package is a small relay for clients that can only
 start a local (stdio) server: `npx -y @gaiventures/pilotfish-mcp-managed` (setup under "Connect" below).
 
+Or have your agent set it up: tell it `Read https://pilotfish.gai.ventures/SKILL.md and set up the managed pilotfish MCP for me.`
+
 Want a browser on your own computer for free, driven by your agent's own model, with no account? Use the open
 [`@gaiventures/pilotfish-mcp`](https://www.npmjs.com/package/@gaiventures/pilotfish-mcp) instead.
 
