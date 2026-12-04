@@ -3,7 +3,7 @@
 // tried), and whether a page is past a sign-in (when onSignedIn fires). Plus the small rules around them.
 import { describe, expect, it } from "vitest";
 import type { Snapshot, SnapNode } from "@pilotfish/perception";
-import { codeChannel, codeFits, codeFor, hasPasswordField, linkTokens, nearStepBoundary, nearText, offersOtherWay, signInFinished } from "./agent.js";
+import { approvalUsedUpBrief, codeChannel, codeFits, codeFor, hasPasswordField, linkTokens, nearStepBoundary, nearText, offersEmailWay, offersOtherWay, signInFinished } from "./agent.js";
 
 describe("codeChannel", () => {
   it("authenticator wording wins, wherever it is", () => {
@@ -138,6 +138,24 @@ describe("nearText and the field", () => {
     expect(offersOtherWay(methods)).toBe(true);
     // Prose that mentions it is not a control that offers it.
     expect(offersOtherWay(none)).toBe(false);
+  });
+
+  it("4 Dec: a push page names an emailed code only by a control of its own; another way in general is not one", () => {
+    const page = (build: Parameters<typeof snap>[1]) => snap("https://a.example/push", build);
+    const button = page((el) => el("body", {}, [el("h1", {}, ["Check your phone"]), el("button", {}, ["Email me a code instead"], { role: "button", name: "Email me a code instead" })]));
+    const masked = page((el) => el("body", {}, [el("a", { href: "/e" }, ["Send a code to a•••@example.com"], { role: "link", name: "Send a code to a•••@example.com" })]));
+    const option = page((el) => el("body", {}, [el("div", { role: "radio" }, ["Get a code by e-mail"], { role: "radio", name: "Get a code by e-mail" })]));
+    const general = page((el) => el("body", {}, [el("h1", {}, ["Check your phone"]), el("a", { href: "/other" }, ["Try another way"], { role: "link", name: "Try another way" }), el("button", {}, ["More ways to verify"], { role: "button", name: "More ways to verify" })]));
+    const prose = page((el) => el("body", {}, [el("p", {}, ["We can also email you a code if the notification does not arrive."]), el("a", { href: "/other" }, ["Try another way"], { role: "link", name: "Try another way" })]));
+    expect([button, masked, option].map(offersEmailWay)).toEqual([true, true, true]);
+    expect([general, prose].map(offersEmailWay)).toEqual([false, false]);
+  });
+
+  it("4 Dec: an approval the page says is unavailable for now: no one is asked, the page's other way is taken", () => {
+    const b = approvalUsedUpBrief("accounts.example", "Check your phone. Too many failed attempts. Try again in a few hours.");
+    expect(b).toMatch(/unavailable for now \("Too many failed attempts/);
+    expect(b).toMatch(/do not ask the person to approve it, and do not press Resend/);
+    expect(b).toMatch(/not an approval on the phone/);
   });
 });
 

@@ -332,6 +332,51 @@ describe("tier C: snapshot", () => {
     expect(asks.input?.hint).toBeUndefined();
   });
 
+  it("4 Dec: a hint ends where its line does: a field's label or a checkbox's line after a sentence with no stop is not part of it", () => {
+    const at = (body: InterruptNode[]) => classify({ snapshot: S("https://accounts.example/signin/challenge/sk", body) });
+    // The live shape: the sentence, the field's label and the checkbox's line in one block, with no stop between them.
+    const block = E("div", {}, [
+      E("span", {}, ["To get your security code, go to sc.example/get in a new browser window"]),
+      E("div", { id: "pl" }, ["Enter security code"]),
+      E("input", { type: "tel", name: "Pin", "aria-labelledby": "pl", pattern: "[0-9 ]*" }, [], { ref: "e1" }),
+      E("label", {}, [E("input", { type: "checkbox" }, [], { ref: "e2" }), "Don't ask again on this device"]),
+    ]);
+    const r = at([E("h1", {}, ["Get a code to sign in"]), block, E("button", {}, ["Next"], { ref: "e3" })]);
+    expect(r.category).toBe("otp");
+    expect(r.input?.hint).toBe("To get your security code, go to sc.example/get in a new browser window");
+    // A sentence that runs over a line break of its own (a <br>) ends there too; one with words after it on its line keeps them.
+    const br = at([E("h1", {}, ["Get a code to sign in"]), E("p", {}, ["Visit sc.example/codes for your sign-in code", E("br"), "It changes every minute."]), E("input", { type: "tel", "aria-label": "Enter code" }, [], { ref: "e1" })]);
+    expect(br.input?.hint).toBe("Visit sc.example/codes for your sign-in code");
+  });
+
+  it("4 Dec: the steps a code page lists for getting the code are its hint, numbered; a list of ways to choose, or a list that names no code, is not", () => {
+    const at = (body: InterruptNode[]) => classify({ snapshot: S("https://accounts.example/signin/challenge/ootp", body) });
+    const field = () => E("input", { type: "tel", name: "Pin", "aria-label": "Enter code", pattern: "[0-9 ]*" }, [], { ref: "e1" });
+    const steps = [
+      "Open the Settings app on your phone",
+      "Tap Accounts",
+      "Tap Manage your account",
+      ["At the top, tap ", E("b", {}, ["Security"]), "."],
+      "Under “Signing in”, tap Security code",
+      "Tap Get code, then enter it here",
+    ];
+    const list = (tag: string) => E(tag, {}, steps.map((s) => E("li", {}, Array.isArray(s) ? s : [s])));
+    const page = (l: InterruptNode) => at([E("h1", {}, ["Verify it's you"]), E("p", {}, ["Get a verification code from the Settings app on your phone"]), l, field(), E("button", {}, ["Next"], { ref: "e2" })]);
+    const ol = page(list("ol"));
+    expect(ol.category).toBe("otp");
+    expect(ol.input?.hint).toBe("1. Open the Settings app on your phone 2. Tap Accounts 3. Tap Manage your account 4. At the top, tap Security 5. Under “Signing in”, tap Security code 6. Tap Get code, then enter it here");
+    // A bulleted list reads the same.
+    expect(page(list("ul")).input?.hint).toMatch(/^1\. Open the Settings app on your phone 2\. Tap Accounts/);
+    // Ways to choose (each a link) are a choice, never steps; nor is a list of tips that never names the code.
+    const ways = E("ul", {}, ["Get a code by text message", "Get a code by email"].map((w, i) => E("li", {}, [E("a", { href: `/w${i}` }, [w], { ref: `e${i + 5}` })])));
+    expect(page(ways).input?.hint ?? "").not.toMatch(/^1\. /);
+    const tips = E("ul", {}, ["Keep your phone nearby", "Check that it is online"].map((t) => E("li", {}, [t])));
+    expect(page(tips).input?.hint ?? "").not.toMatch(/^1\. /);
+    // A page that says where the code is keeps that sentence first.
+    const said = at([E("h1", {}, ["Verify it's you"]), E("p", {}, ["To get your security code, go to sc.example/get in a new browser window"]), list("ol"), field()]);
+    expect(said.input?.hint).toBe("To get your security code, go to sc.example/get in a new browser window");
+  });
+
   it("4 Dec: a provider's list of ways to verify is a choice, never an approval sent; its approval page keeps the number to tap", () => {
     for (const base of ["https://accounts.google.com", "https://accounts.example"]) {
       const intro = () => E("p", {}, ["To help keep your account safe, the provider wants to make sure it's really you trying to sign in. ", E("a", { href: "/help" }, ["Learn more"])]);

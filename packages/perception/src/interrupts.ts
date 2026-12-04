@@ -1259,13 +1259,65 @@ const BLOCK_TAGS = new Set(["p", "div", "li", "label", "h1", "h2", "h3", "h4", "
 function sentenceAround(t: InterruptNode, re: RegExp): string | undefined {
   let block: InterruptNode | null = t.parent ?? null;
   while (block && !BLOCK_TAGS.has(block.tag)) block = block.parent ?? null;
-  const text = block ? textOfNode(block, 400) : norm(t.text ?? "");
-  const sentences = text.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  // A sentence ends at its stop or where its line does: a block inside (a field's label, a checkbox's line) starts a
+  // new one (4 Dec, live: "To get your security code, go to <address> in a new browser window" has no stop, and the
+  // hint ran on into "Enter security code Don't ask again on this device").
+  const text = block ? linesOfNode(block, 400) : norm(t.text ?? "");
+  const sentences = text.split(/(?<=[.!?])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
   const s = sentences.find((x) => re.test(x)) ?? (re.test(text) ? text : undefined);
   return s?.replace(/\s+([.,!?;:])/g, "$1").slice(0, 160);
 }
 
 const CONTROL_ROLES = new Set(["button", "link", "menuitem", "tab", "option", "radio"]);
+
+/** Elements that start a line of their own inside a block: a nested block, a list, a field, a line break. */
+const LINE_TAGS = new Set([...BLOCK_TAGS, "ul", "ol", "input", "textarea", "select", "br", "button"]);
+
+/** `n`'s text with a line break wherever an element of its own line (`LINE_TAGS`) starts or ends inside it. */
+function linesOfNode(n: InterruptNode, max = 400): string {
+  let out = "";
+  const walk = (c: InterruptNode) => {
+    if (out.length > max) return;
+    const line = c !== n && LINE_TAGS.has(c.tag);
+    if (line) out += "\n";
+    if (c.text) out += ` ${c.text}`;
+    for (const ch of c.children) walk(ch);
+    if (line) out += "\n";
+  };
+  walk(n);
+  return out
+    .split("\n")
+    .map((l) => norm(l))
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, max);
+}
+
+/**
+ * The steps a page lists for getting its code, numbered (4 Dec, live: a provider's second code page listed eight steps
+ * on the person's own phone, "Open the Settings app", "Tap Accounts", … "Enter the code for <account>", and the question
+ * said only that a code was asked). A visible list of 2-12 short items, none of them a control (a list of ways to verify
+ * is a choice, not steps), that names the code.
+ */
+function codeSteps(v: View): string | undefined {
+  for (const list of v.elements) {
+    if (!list.visible || !(list.tag === "ol" || list.tag === "ul" || list.attrs["role"] === "list")) continue;
+    const items = list.children.filter((c) => c.visible && (c.tag === "li" || c.attrs["role"] === "listitem"));
+    if (items.length < 2 || items.length > 12) continue;
+    const texts = items.map((c) => textOfNode(c, 200));
+    if (texts.some((t) => !t || t.length > 160)) continue;
+    if (items.some((c) => controlInside(c))) continue;
+    if (!/\b(code|otp|passcode)\b/i.test(texts.join(" "))) continue;
+    return texts.map((t, i) => `${i + 1}. ${t.replace(/\s+([.,!?;:])/g, "$1").replace(/[.;,]$/, "")}`).join(" ").slice(0, 700);
+  }
+  return undefined;
+}
+
+/** Whether `n` is, or holds, a control: a link, a button, a field or an element with a control's role. */
+function controlInside(n: InterruptNode): boolean {
+  if (n.tag === "a" || n.tag === "button" || n.tag === "input" || n.tag === "select" || CONTROL_ROLES.has(n.role ?? "") || CONTROL_ROLES.has(n.attrs["role"] ?? "")) return true;
+  return n.children.some(controlInside);
+}
 
 /**
  * What the page says rather than offers to click: text nodes outside links, buttons and other controls.
@@ -1295,6 +1347,9 @@ function codeHint(v: View): string | undefined {
   // of its own, and the question said nothing of it).
   const get = prose.nodes.find((t) => GET_CODE.test(t.text ?? ""));
   if (get) return sentenceAround(get, GET_CODE);
+  // Else the steps the page lists for getting it, numbered: the person follows them.
+  const steps = codeSteps(v);
+  if (steps) return steps;
   if (/\b(text message|sms)\b/.test(prose.lower)) return "SMS";
   if (/\be-?mail\b/.test(prose.lower)) return "email";
   return undefined;

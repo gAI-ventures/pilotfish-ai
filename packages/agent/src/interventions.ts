@@ -345,6 +345,9 @@ export function describeInterruption(i: Interruption, host: string): string {
     case "login":
       return `${host} asks to sign in${who}. Please sign in in the live view (the agent has no credentials for it). Once you are in, the signed-in session is reused on later runs of this site (save the login in Sites & logins to keep it for new sessions).`;
     case "otp":
+      // A list of steps for getting the code (`codeSteps`: "1. Open the Settings app 2. Tap …") is said as such, its own
+      // part of the message the card shows as a list; any other hint (where the code went) in brackets.
+      if (i.input?.hint && /^1\. /.test(i.input.hint)) return `${host} asks for a verification code. To get it: ${i.input.hint}. Please send the code, or type it in the live view. If a site asks for a code on every run, you can sign in once so the session is reused, or (if the site allows it) set up an app password for automation or turn off two-step verification for that account.`;
       return `${host} asks for a verification code${i.input?.hint ? ` (${i.input.hint})` : ""}. Please send the code, or type it in the live view. If a site asks for a code on every run, you can sign in once so the session is reused, or (if the site allows it) set up an app password for automation or turn off two-step verification for that account.`;
     case "push_approval":
       return `${host} sent a sign-in request to your device${i.displayNumber ? `; pick ${i.displayNumber}` : ""}. Please approve it.`;

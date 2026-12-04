@@ -1965,6 +1965,8 @@ export class Agent {
   private codePassed = false;
   /** Sign-in steps handed over one after another without the model in between (`signInMovedOn`), at most `MAX_CHAINED_STEPS`. */
   private chainDepth = 0;
+  /** What the person is told first when a sign-in step follows the one they just answered ("Your code went through; …"). */
+  private nextStepLead: string | null = null;
   /** Sites whose page was reloaded once for a failure message just after a code was accepted (`afterCodeAccepted`). */
   private readonly codeErrorReloaded = new Set<string>();
   /** When the person (or a code source) last gave a code for a site in this run (`afterCodeError`). */
@@ -7368,6 +7370,7 @@ export class Agent {
       if (!c.blocking) return leftToModel("did not clear by itself");
     }
     let message = describeInterruption(c, host);
+    if (this.nextStepLead) message = `${this.nextStepLead} ${message}`;
     if (asLastRead) message += " (As the page read at its last look that could be verified; the looks after it could not be verified.)";
     if (solverTokenInjected && (c.category === "captcha" || c.category === "bot_challenge")) {
       // The solver already placed a valid token/cookie; the page just did not clear on its own. Tell the
@@ -7514,10 +7517,14 @@ export class Agent {
    */
   private wayChoiceNote(host: string, c: Interruption): string {
     const list = (c.signals.find((s) => s.startsWith(WAY_CHOICE_SIGNAL)) ?? "").slice(WAY_CHOICE_SIGNAL.length).trim();
-    const passkey = !!this.opts.hasPasskey?.(host);
+    // A way the run answers by itself is offered only when the list shows it (4 Dec, live: the note named an emailed
+    // code for a connected mailbox on a list with no email option, and the model looked for it first).
+    const choices = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+    const listed = (re: RegExp) => choices.some((t) => re.test(t));
+    const passkey = !!this.opts.hasPasskey?.(host) && listed(/\bpasskey|security key\b/i);
     const own = [
-      this.secrets.totpFor(host) ? "a code from an authenticator app (filled in from the saved key)" : "",
-      this.opts.mailbox && this.opts.codeSource ? "a code by email (read from the person's mailbox)" : "",
+      this.secrets.totpFor(host) && listed(APP_CODE) ? "a code from an authenticator app (filled in from the saved key)" : "",
+      this.opts.mailbox && this.opts.codeSource && listed(EMAIL_CODE) ? "a code by email (read from the person's mailbox)" : "",
       passkey ? "the passkey (saved in this browser)" : "",
     ].filter(Boolean);
     const quick = `an approval on the person's phone ("Tap Yes", a notification), else a code sent to their phone or email`;
@@ -7530,15 +7537,16 @@ export class Agent {
   /**
    * A push approval the saved authenticator key or the connected mailbox could replace: once per site, the
    * model is sent to the page's other way to verify, and the code page that follows is filled by itself.
-   * With only the mailbox, the page must offer another way ("Try another way"): many accounts have no
-   * email option, and the person could approve in seconds instead.
+   * With only the mailbox, the page itself must name an emailed code ("Email me a code instead"): an approval already
+   * sent is a try at the account, and leaving it for a way that may not be there costs one (4 Dec, live: a provider's
+   * approval page showed only "More ways to verify", its list had no email, the model's next pick sent a second
+   * approval, a resend a third, and the provider locked approvals for hours). The person could approve in seconds.
    */
   private otherWay(host: string, snap: Snapshot): string | null {
     const site = siteOf(host);
     const key = !!this.secrets.totpFor(host);
-    const mail = !!this.opts.mailbox && !!this.opts.codeSource;
+    const mail = !!this.opts.mailbox && !!this.opts.codeSource && offersEmailWay(snap);
     if ((!key && !mail) || this.pushRedirected.has(site)) return null;
-    if (!key && !offersOtherWay(snap)) return null;
     this.pushRedirected.add(site);
     const pick = [key ? `"Use your authenticator app"` : "", mail ? `"Get a code by email"` : ""].filter(Boolean).join(" or ");
     return `${host} is waiting for an approval on the person's phone. Don't wait for it: choose this page's other way to verify ("Try another way", "Use another method"), then ${pick}. The code is then filled in for you.`;
@@ -7580,11 +7588,14 @@ export class Agent {
       if (moved.next) {
         if (this.codePassed) this.flows.accepted(siteOf(x.host));
         this.chainDepth++;
+        // The person reads first that their answer worked: what follows is one more step, not their answer refused.
+        this.nextStepLead = `${signInStepDone(x.c)} ${x.host} now asks for one more step.`;
         try {
           const then = await this.interruptionOn(moved.next.result, moved.next.input, moved.next.snap);
           return { note: [was, `${x.host} then asked for ${signInStepWords(moved.next.result)}.`, then.note].filter(Boolean).join(" "), snap: then.snap ?? moved.snap };
         } finally {
           this.chainDepth--;
+          this.nextStepLead = null;
         }
       }
       out = { note: `${was} Continue from here.`, snap: moved.snap };
@@ -7619,6 +7630,10 @@ export class Agent {
           return out.still ? { snap: read.snap } : null;
         }
         if (CODE_REFUSED_TEXT.test(pageText(read.snap).slice(0, 4_000))) return null;
+        // The same kind of step on another page (4 Dec, live: after the person's security code a provider asked for a
+        // second code, from the phone's settings, at another address; the hand-over called the first one not taken and
+        // the model asked for "a verification code" with nothing on where to get it): the step after it, handed over.
+        if (out.still && otherStepPage(x.cur.url || x.before.url, read.snap.url)) return { snap: read.snap, next: { result: r, input: read.input, snap: read.snap } };
       }
       if (Date.now() >= until) return null;
       await sleep(1_000);
@@ -7740,6 +7755,16 @@ export class Agent {
         this.givenSignIn.delete(site);
         event("unresolved");
         return { note: usedUpBrief(site, words) };
+      }
+    }
+    // An approval the page says is unavailable for now ("Too many failed attempts … Try again in a few hours"): another
+    // would be refused too, so nobody is asked to approve it (4 Dec, live: the person was asked to approve a prompt the
+    // provider had just locked). The model takes the page's other way; codes are still the person's to give.
+    if (c.category === "push_approval" && !this.payFlow()) {
+      const words = signInWords(cur);
+      if (SIGN_IN_WAY_USED_UP.test(words)) {
+        event("unresolved");
+        return { note: approvalUsedUpBrief(siteOf(host), words) };
       }
     }
     // A bank's OTP or app approval during a payment (pay-flow.ts) is the person's own consent to it: never typed from a
@@ -10173,6 +10198,11 @@ const NOT_SESSION_COOKIE = /^(cf_clearance|__cf_bm|_cfuvid|cf_chl_\w+|datadome|_
 /** A control that offers another way to verify ("Try another way", "Use another method", "Other options"). */
 const OTHER_WAY = /\btry another way\b|\b(use|choose|pick|select) (an?other|a different) (way|method|option)\b|\b(an?other|other|different|more) (ways?|methods?|options?) to (verify|sign in|log in|confirm)\b|\bother (options|methods|ways)\b|\bverify (another|a different) way\b|\b(get|send me|email me) a code\b|\bsign in (another|a different) way\b|\bcan'?t (use|access) (your|my|this) (phone|device)\b/i;
 
+/** Whether the page itself names an emailed code among its controls ("Email me a code instead", "Send a code to a•••@x.com"). */
+export function offersEmailWay(snap: Pick<Snapshot, "nodes">): boolean {
+  return snap.nodes.some((n) => n.visible && (CHOICE_ROLES.has(n.role) || n.tag === "a" || n.tag === "button") && EMAIL_CODE.test(`${n.name ?? ""} ${textOf(n)}`.slice(0, 200)));
+}
+
 /** Whether the page offers another way to verify than the push (a link or button saying so). */
 export function offersOtherWay(snap: Pick<Snapshot, "nodes">): boolean {
   return snap.nodes.some((n) => n.visible && (CHOICE_ROLES.has(n.role) || n.tag === "a" || n.tag === "button") && OTHER_WAY.test(`${n.name ?? ""} ${textOf(n)}`.slice(0, 200)));
@@ -10328,6 +10358,32 @@ const HANDED_SIGN_IN_STEPS: ReadonlySet<string> = new Set(["otp", "push_approval
 /** A page saying the code it was given is wrong or expired: the step did not move on, and is not waited for. */
 const CODE_REFUSED_TEXT = /\b(wrong|incorrect|invalid|expired|not valid|didn'?t match|doesn'?t match|does not match)\b[^.\n]{0,40}\b(code|otp|pin|passcode)\b|\b(code|otp|pin|passcode)\b[^.\n]{0,40}\b(is |was )?(wrong|incorrect|invalid|expired|not valid|didn'?t work)\b/i;
 
+/** The person's answer to a sign-in step said back to them once the site moved on from it. */
+function signInStepDone(c: Pick<Interruption, "category">): string {
+  switch (c.category) {
+    case "otp":
+      return "Your code went through;";
+    case "push_approval":
+      return "Your approval went through;";
+    case "magic_link":
+      return "Your sign-in link went through;";
+    default:
+      return "That step went through;";
+  }
+}
+
+/** Whether a sign-in step now shows at another address than the one it was asked at (host and path; a query aside). */
+function otherStepPage(asked: string | undefined, now: string | undefined): boolean {
+  if (!asked || !now) return false;
+  try {
+    const a = new URL(asked);
+    const b = new URL(now);
+    return a.host !== b.host || a.pathname.replace(/\/+$/, "") !== b.pathname.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}
+
 /** A sign-in step in the person's words, for what the model is told it led to. */
 function signInStepWords(c: Pick<Interruption, "category" | "displayNumber">): string {
   switch (c.category) {
@@ -10474,6 +10530,12 @@ export function wholeSentences(text: string, max: number): string {
   const cut = t.slice(0, max - 1);
   const at = cut.lastIndexOf(" ");
   return `${(at > max * 0.5 ? cut.slice(0, at) : cut).replace(/[\s,;:(–—-]+$/, "")}…`;
+}
+
+/** What to do on an approval page that says approving is unavailable for now (`SIGN_IN_WAY_USED_UP`), its words in `words`. */
+export function approvalUsedUpBrief(site: string, words: string): string {
+  const said = SIGN_IN_WAY_USED_UP.exec(words)?.[0] ?? "";
+  return `${site} says approving on the person's phone is unavailable for now${said ? ` ("${clip(said, 60)}")` : ""}, so another approval would be refused too: do not ask the person to approve it, and do not press Resend. Choose the page's other way to verify ("Try another way", "More ways to verify") and take one there that is not an approval on the phone (a code); what it leads to goes to the person by itself. If the page offers no other way, stop and say in your answer that ${site} is holding the sign-in for now.`;
 }
 
 /** What to do on a sign-in whose way the page says is used up (`SIGN_IN_WAY_USED_UP`), its words in `words`. */

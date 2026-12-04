@@ -35,6 +35,16 @@ describe("a look bound to no document (fifth review)", () => {
   });
 });
 
+describe("a code question says how to get the code (4 Dec)", () => {
+  const otp = (hint?: string): Interruption => ({ ...hit("otp", ["code field"]), ...(hint ? { input: { hint } } : {}) }) as Interruption;
+  it("a list of steps is said as such, its own part of the message; another hint in brackets; none, nothing", () => {
+    const steps = describeInterruption(otp("1. Open the Settings app on your phone 2. Tap Accounts 3. Tap Get code"), "accounts.example");
+    expect(steps).toMatch(/^accounts\.example asks for a verification code\. To get it: 1\. Open the Settings app on your phone 2\. Tap Accounts 3\. Tap Get code\. Please send the code/);
+    expect(describeInterruption(otp("To get your security code, go to sc.example/get"), "accounts.example")).toMatch(/^accounts\.example asks for a verification code \(To get your security code, go to sc\.example\/get\)\. Please send/);
+    expect(describeInterruption(otp(), "accounts.example")).toMatch(/^accounts\.example asks for a verification code\. Please send/);
+  });
+});
+
 describe("hand-off messages for sign-in steps no hosted browser can finish", () => {
   const passkey = describeInterruption(hit("passkey", ["passkey"]), "login.example.com");
 
