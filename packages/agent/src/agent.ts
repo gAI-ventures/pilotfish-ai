@@ -1371,6 +1371,32 @@ export interface RunShared {
   heldBack?: HeldBack;
   /** What the person was asked and answered in this run (the planner's questions before the start too): `answeredBefore`. */
   answered?: Array<{ question: string; answer: string }>;
+  /**
+   * The sign-ins under way in this run (`Agent.signingIn`), the sites a saved or given login and its password were typed
+   * on (`typedLogins`, `typedPasswords`), and the site a tab last left for another (`cameFrom`): the run's, not one
+   * executor's, so a sign-in one executor began (a fast decider pressing "Continue with Google", a model before a hand-over
+   * to a stronger one) is finished by whichever executor is on the page when it completes. 4 Dec, live: a hand-over on
+   * the provider's page lost the site that sent the run there, and that sign-in marked neither site signed in.
+   */
+  signingIn?: Map<string, SignInUnderWay>;
+  typedLogins?: Set<string>;
+  typedPasswords?: Set<string>;
+  cameFrom?: { tab: Page; site: string } | null;
+}
+/**
+ * A sign-in under way on a site: who is signing in, and whether a login must be typed first (a saved one, or one the
+ * person entered on pilotfish's page; `via`: typed on that identity provider's site for this one). `cookies`: the site's
+ * session cookies when the sign-in was handed over (the live view, a passkey); it counts only once one of them is new or
+ * changed, so a sign-in form the person closed is no sign-in. `base`: for one through a provider, the site's session
+ * cookies when it sent the run there; with the provider's own session already in the browser (restored from an earlier
+ * run) nothing is typed, and a session cookie new since then says the site took the account.
+ */
+export interface SignInUnderWay {
+  by: "saved" | "person" | "passkey";
+  typed: boolean;
+  via?: string;
+  cookies?: Set<string>;
+  base?: Set<string>;
 }
 /**
  * A final step the person held back during the run: they chose not to pay now on the payment card, declined the step's
@@ -1416,6 +1442,12 @@ export const PAY_FLOW_MS = 30 * 60_000;
 const PAY_STEP_CATEGORIES: ReadonlySet<string> = new Set(["otp", "payment_3ds", "push_approval"]);
 /** How long a payment page still processing is waited for after the person's part (a UPI status takes a minute or more). */
 export const PAY_PENDING_MS = 120_000;
+/**
+ * How a page sends its tab to another (CDP's TransitionType of the entry reached): a link (a click, a script, a redirect
+ * after them) or a form. An address typed or opened by the run itself (`Page.navigate`: "typed"), a reload or a bookmark
+ * is no site's doing.
+ */
+const SENT_BY_PAGE = new Set(["link", "form_submit"]);
 export function newRunShared(): RunShared {
   return { signedIn: new Set(), answeredAt: 0, askSent: false, optionsSent: false, signIn: new SignInFlows(), given: new Map() };
 }
@@ -1933,19 +1965,18 @@ export class Agent {
   private readonly seenLog: AgentRead[] = [];
   /** Sign-in guard: how often each secret was typed on each site in this run. */
   private readonly secretTries = new Map<string, number>();
-  /** Sites where a saved or entered login (not a code) was typed in this run. */
-  private readonly typedLogins = new Set<string>();
+  /** Sites where a saved or entered login (not a code) was typed in this run (shared by its executors: `RunShared`). */
+  private get typedLogins(): Set<string> {
+    return (this.shared.typedLogins ??= new Set());
+  }
   /** Sites where such a login's password went into a password field in this run (`onSignedIn`'s `password`). */
-  private readonly typedPasswords = new Set<string>();
-  /**
-   * Sign-ins under way, by site: who is signing in, and whether a login must be typed first (a saved
-   * one, or one the person entered on pilotfish's page; `via`: typed on that identity provider's site
-   * for this one). onSignedIn fires once a page is past them. `cookies`: the site's session cookies when
-   * the sign-in was handed over (the live view, a passkey); it counts only once one of them is new or
-   * changed, so a sign-in form the person closed is no sign-in. `base`: for one through a provider, the site's
-   * session cookies when it sent the run there; with the provider's own session already in the browser (restored from
-   * an earlier run) nothing is typed, and a session cookie new since then says the site took the account.
-   */
+  private get typedPasswords(): Set<string> {
+    return (this.shared.typedPasswords ??= new Set());
+  }
+  /** Sign-ins under way in this run, by site (`SignInUnderWay`): onSignedIn fires once a page is past them. */
+  private get signingIn(): Map<string, SignInUnderWay> {
+    return (this.shared.signingIn ??= new Map());
+  }
   /** Sites an account was approved to be made on with the person's saved provider account in this run (once a site). */
   private readonly providerSignup = new Set<string>();
   /** Sites whose sign-in the person skipped this run: the run goes on as a guest there, and is never asked again. */
@@ -1989,7 +2020,6 @@ export class Agent {
   private readonly codeWaited = new Map<string, number>();
   /** Sites that refused the sign-in after a right code in this run, with the message they showed (`reloadAfterCodeError`). */
   private readonly codeRefused = new Map<string, string>();
-  private readonly signingIn = new Map<string, { by: "saved" | "person" | "passkey"; typed: boolean; via?: string; cookies?: Set<string>; base?: Set<string> }>();
   /** Sites a saved recovery code was typed on in this run: one per site, then the person. */
   private readonly recoveryTried = new Set<string>();
   /** The authenticator key's tries per code prompt (origin + path): how many, and when the last went in. */
@@ -2158,8 +2188,13 @@ export class Agent {
   private humanizing = false;
   /** The navigation phases the navigate tool measured inside its action, for withEvidence's timings. */
   private navTimings: ActionTimings | null = null;
-  /** The site a tab last left for another one (an identity provider's sign-in redirect): who sent it there. */
-  private cameFrom: { tab: Page; site: string } | null = null;
+  /** The site a tab last left for another one (an identity provider's sign-in redirect): who sent it there (`RunShared`). */
+  private get cameFrom(): { tab: Page; site: string } | null {
+    return this.shared.cameFrom ?? null;
+  }
+  private set cameFrom(v: { tab: Page; site: string } | null) {
+    this.shared.cameFrom = v;
+  }
   /** The URL of an embedded frame the model opened as a page of its own (its text lives in the parent page). */
   private openedFrameUrl = "";
   private directSteps = 1_000;
@@ -2219,7 +2254,11 @@ export class Agent {
     this.policy = opts.policy ?? new DefaultPolicy();
     this.challenge = challengePolicy(opts.challenge);
     // Its password went in before the pause: no login to type here, and no cookie evidence to wait for.
-    for (const s of opts.resumeSignIns ?? []) this.signingIn.set(siteOf(s.site) || s.site, { by: s.by, typed: false });
+    // The run's sign-ins are shared by its executors: a later executor leaves one already under way or finished as it is.
+    for (const s of opts.resumeSignIns ?? []) {
+      const site = siteOf(s.site) || s.site;
+      if (!this.signingIn.has(site) && !this.shared.signedIn.has(site)) this.signingIn.set(site, { by: s.by, typed: false });
+    }
     for (const g of opts.givenLogins ?? []) {
       const site = siteOf(g.site) || g.site;
       if (!this.givenSignIn.has(site) && g.names.length) this.givenSignIn.set(site, { way: g.way, names: [...g.names], told: 0, ...(g.firstStep ? { firstStep: true } : {}) });
@@ -6095,8 +6134,9 @@ export class Agent {
     lap("snapshot");
     if (after.timings) Object.assign(timings, { snapWait: after.timings.wait, snapDom: after.timings.dom, snapAx: after.timings.ax, snapFrames: after.timings.frames, snapBuild: after.timings.build });
     let lateDismissed = "";
-    // A tab that left one site for another (a redirect to an identity provider's sign-in): who sent it there.
-    if (this.page === actedOn && /^https?:/.test(fromUrl) && siteOf(safeHost(this.page.url)) !== siteOf(safeHost(fromUrl))) this.cameFrom = { tab: this.page, site: siteOf(safeHost(fromUrl)) };
+    // A tab that left one site for another (a redirect to an identity provider's sign-in): who sent it there. An address
+    // the model opened itself was sent by no site: a sign-in it then makes on the provider is the provider's own.
+    if (label !== "navigate" && this.page === actedOn && /^https?:/.test(fromUrl) && siteOf(safeHost(this.page.url)) !== siteOf(safeHost(fromUrl))) this.cameFrom = { tab: this.page, site: siteOf(safeHost(fromUrl)) };
     if (this.opts.awaitLoading && settle === true && after.document !== before.document) {
       // A new document that shows almost nothing while it is still loading (an app's shell, its content drawn by
       // scripts still on their way) is waited for here, once, up to SHELL_WAIT_MS: 28 Nov, a booking's passenger page
@@ -7286,7 +7326,7 @@ export class Agent {
    * left as it is.
    */
   private async throughProvider(host: string): Promise<void> {
-    const rp = this.relyingParty(host);
+    const rp = await this.relyingParty(host);
     if (!rp || this.typedLogins.has(rp)) return;
     const via = siteOf(host);
     const cur = this.signingIn.get(rp);
@@ -9928,10 +9968,11 @@ export class Agent {
   }
 
   /**
-   * The site that sent the run to an identity provider's sign-in on `host` ("Sign in with Google"): a
-   * popup's opener, else the site the tab came from. Null when the page is not a provider's sign-in.
+   * The site that sent the run to an identity provider's sign-in on `host` ("Sign in with Google"): a popup's opener,
+   * else the site the tab came from (the run's own step that left it), else the tab's own history: a run that starts on
+   * the provider's page (Continue after a pause, a kept browser) still knows. Null when the page is not a provider's sign-in.
    */
-  private relyingParty(host: string): string | null {
+  private async relyingParty(host: string): Promise<string | null> {
     let u: URL;
     try {
       u = new URL(this.page.url);
@@ -9940,8 +9981,38 @@ export class Agent {
     }
     if (!IDP_SIGNATURES.some((s) => s.match(u))) return null;
     const opener = this.page.openerId ? this.page.browser.allPages().find((p) => p.targetId === this.page.openerId && !p.closed) : undefined;
-    const from = opener ? siteOf(safeHost(opener.url)) : this.cameFrom?.tab === this.page ? this.cameFrom.site : "";
-    return from && from !== siteOf(host) ? from : null;
+    const provider = siteOf(host);
+    const from = opener ? siteOf(safeHost(opener.url)) : this.cameFrom?.tab === this.page ? this.cameFrom.site : await this.sentFrom(provider);
+    return from && from !== provider ? from : null;
+  }
+
+  /**
+   * The site the tab's history shows just before the provider's pages, when the first of them was reached from it (a
+   * link, a form, a redirect: `SENT_BY_PAGE`); an address the run opened itself, or none before, is no site's. Empty
+   * when there is none or the history cannot be read.
+   */
+  private async sentFrom(provider: string): Promise<string> {
+    const h = await this.page.session.send("Page.getNavigationHistory").catch(() => null);
+    if (!h) return "";
+    const onProvider = (url: string): boolean => {
+      try {
+        const v = new URL(url);
+        return siteOf(v.hostname) === provider || IDP_SIGNATURES.some((s) => s.match(v));
+      } catch {
+        return false;
+      }
+    };
+    let first = h.currentIndex;
+    while (first > 0 && onProvider(h.entries[first - 1]!.url)) first--;
+    const into = h.entries[first];
+    const before = h.entries[first - 1];
+    if (!into || !before || !SENT_BY_PAGE.has(into.transitionType)) return "";
+    try {
+      const v = new URL(before.url);
+      return /^https?:$/.test(v.protocol) ? siteOf(v.hostname) : "";
+    } catch {
+      return "";
+    }
   }
 
   /** Tick a checkbox unless it is ticked already (a second code on the same page must not untick it). */
