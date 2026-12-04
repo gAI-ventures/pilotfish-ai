@@ -40,6 +40,23 @@ describe("codeChannel", () => {
     expect(codeChannel({})).toBe("unknown");
     expect(codeChannel({ label: "Verification code", near: "Enter the code to continue." })).toBe("unknown");
   });
+
+  it("4 Dec: an address alone is no emailed code, nor a phone alone a texted one; a hint saying where to get the code is elsewhere", () => {
+    // A code page often shows the account it signs in to beside the box.
+    expect(codeChannel({ label: "2-Step Verification", near: "ada@example.com Enter the code" })).toBe("unknown");
+    expect(codeChannel({ hint: "To get your security code, go to sc.example/get in a new browser window", label: "Enter security code", near: "ada@example.com" })).toBe("elsewhere");
+    expect(codeChannel({ hint: "1. Open the Settings app on your phone 2. Tap Accounts 3. Tap Get code", label: "Enter code", near: "ada@example.com" })).toBe("elsewhere");
+    expect(codeChannel({ hint: "Your code is shown on the screen of your security key" })).toBe("elsewhere");
+    expect(codeChannel({ near: "Open the Settings app on your phone and enter the code it shows" })).toBe("unknown");
+    // Said to be sent there: still emailed or texted.
+    expect(codeChannel({ near: "We sent a code to ada@example.com" })).toBe("email");
+    expect(codeChannel({ hint: "Check ada@example.com for the code" })).toBe("email");
+    expect(codeChannel({ near: "Enter the code we sent to your mobile" })).toBe("sms");
+    expect(codeChannel({ near: "We'll call your phone number with a code" })).toBe("sms");
+    // A hint saying where to look that names the inbox or a text message is that.
+    expect(codeChannel({ hint: "Go to your inbox to find the code" })).toBe("email");
+    expect(codeChannel({ hint: "Open the text message we sent to get your code" })).toBe("sms");
+  });
 });
 
 describe("signInFinished", () => {

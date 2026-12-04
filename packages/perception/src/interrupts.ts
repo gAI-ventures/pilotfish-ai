@@ -1330,10 +1330,18 @@ function proseOf(v: View): { nodes: InterruptNode[]; lower: string } {
   return (v._prose = { nodes, lower: norm(nodes.map((t) => t.text ?? "").join(" ")).toLowerCase() });
 }
 
-/** Where the code (or link) was sent: the sentence with a masked phone/email, else the channel. Read from the page's prose, never from links or buttons. */
 /** A sentence saying where to get the code: get it by going to, visiting or opening a place, or where it is shown. */
 const GET_CODE = /\b(?:get|find|see|view|generate)\b(?:[^.!?\n]|\.(?=\S)){0,40}\b(?:code|otp|passcode)\b[^.!?\n]{0,10}\b(?:go to|visit|open)\b|\b(?:go to|visit|open)\b(?:[^.!?\n]|\.(?=\S)){0,60}\b(?:to (?:get|find|see|view)|for) (?:your |the |a )?(?:[\w-]+ )?(?:code|otp|passcode)\b|\b(?:code|otp|passcode)\b[^.!?\n]{0,30}\b(?:is shown|is displayed|appears) (?:in|on|at)\b/i;
 
+/**
+ * Whether a code prompt's hint (`codeHint`) says where to get the code (a place to go to or open, where it is shown, or
+ * the steps the page lists) rather than where it was sent.
+ */
+export function codeHintSaysWhere(hint: string): boolean {
+  return /^1\. /.test(hint) || GET_CODE.test(hint);
+}
+
+/** Where the code (or link) was sent: the sentence with a masked phone/email, else the channel. Read from the page's prose, never from links or buttons. */
 function codeHint(v: View): string | undefined {
   const prose = proseOf(v);
   const masked = prose.nodes.find((t) => MASK.test(t.text ?? ""));
