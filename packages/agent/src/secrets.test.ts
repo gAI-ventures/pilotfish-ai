@@ -111,6 +111,33 @@ describe("a value two secrets share reads as the newest one (24 Nov, a StoreSite
     expect(b.scrub("user: same-user@example.com")).toBe("user: {{a.com.username}}");
   });
 
+  it("the person's own sign-in identity behind placeholders, for the person to read: an email or phone, never a password, code or card (4 Dec)", () => {
+    const b = new SecretBroker({
+      "google.com.username": { value: "asha.rao@mail.test", allowedHosts: ["google.com"] },
+      "google.com.password": { value: "pw-123456", allowedHosts: ["google.com"] },
+      "shop.test.entered_phone": { value: "+91 98765 43210", allowedHosts: ["shop.test"] },
+      "shop.test.username": { value: "4111 1111 1111 1111", allowedHosts: ["shop.test"] },
+      "pay.card": { value: "4111 1111 1111 1111", allowedHosts: ["shop.test"] },
+    });
+    b.addEphemeral("user_code", "246810", ["google.com"]);
+    expect(b.personValues("{{google.com.username}} {{google.com.password}} {{shop.test.entered_phone}} {{shop.test.username}} {{pay.card}} {{user_code}} {{first_name}} {{google.com.username}}")).toEqual({
+      "google.com.username": "asha.rao@mail.test",
+      "shop.test.entered_phone": "+91 98765 43210",
+    });
+    expect(b.personValues("no placeholder")).toEqual({});
+  });
+
+  it("one value reads as one name wherever it is: a placeholder of another name that holds it is written as the newest (4 Dec)", () => {
+    const b = new SecretBroker({ "a.com.username": { value: "same-user@example.com", allowedHosts: ["a.com"] }, "b.com.username": { value: "same-user@example.com", allowedHosts: ["b.com"] }, "b.com.password": { value: "pw-b-123", allowedHosts: ["b.com"] }, "c.com.username": { value: "other@example.com", allowedHosts: ["c.com"] } });
+    // A page read before a.com's login was typed shows b.com's name; the model writes that name in its answer.
+    expect(b.scrub("Choose an account: same-user@example.com")).toBe("Choose an account: {{b.com.username}}");
+    b.substitute("{{a.com.username}}", "a.com");
+    expect(b.scrub("The email is {{b.com.username}}; the page shows same-user@example.com")).toBe("The email is {{a.com.username}}; the page shows {{a.com.username}}");
+    // Only names of the same value; a site's own template and other values stay as they are.
+    expect(b.canonical("{{b.com.username}}, {{b.com.password}}, {{c.com.username}}, {{first_name}}")).toBe("{{a.com.username}}, {{b.com.password}}, {{c.com.username}}, {{first_name}}");
+    expect(b.canonical("no placeholder here")).toBe("no placeholder here");
+  });
+
   it("a phone fitted to its field is masked as the name it was typed from, in readable and guarded output", () => {
     const b = new SecretBroker({ "grocery.example.username": { value: "9876543210", allowedHosts: ["grocery.example"] } });
     const name = b.addIdentifier("store.example", "+91 98765 43210", "phone");

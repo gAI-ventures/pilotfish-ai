@@ -42,6 +42,7 @@ import {
   nodeKey,
   textOf,
   ONE_CHAR_PATTERN,
+  WAY_CHOICE_SIGNAL,
   type Snapshot,
   type SnapNode,
   type ActionEvidence,
@@ -1962,6 +1963,8 @@ export class Agent {
   private codeMiss: string | null = null;
   /** The current hand-off's code or link was accepted (`handOver`). */
   private codePassed = false;
+  /** Sign-in steps handed over one after another without the model in between (`signInMovedOn`), at most `MAX_CHAINED_STEPS`. */
+  private chainDepth = 0;
   /** Sites whose page was reloaded once for a failure message just after a code was accepted (`afterCodeAccepted`). */
   private readonly codeErrorReloaded = new Set<string>();
   /** When the person (or a code source) last gave a code for a site in this run (`afterCodeError`). */
@@ -7425,6 +7428,11 @@ export class Agent {
       this.stopRequest = { category: c.category, vendor: c.vendor, message };
       return { note: `Stopped: ${message}` };
     }
+    if (c.category === "login" && c.signals.some((s) => s.startsWith(WAY_CHOICE_SIGNAL))) {
+      // A list of ways to verify, nothing sent yet: the model picks one now, and what it leads to is handed over.
+      event("left_to_model");
+      return { note: this.wayChoiceNote(host, c) };
+    }
     if ((c.category === "login" || c.category === "http_auth") && this.secrets.namesFor(host).length) {
       event("credentials");
       // A saved login is about to be used: the sign-in is finished once a page of the site is past it.
@@ -7498,6 +7506,28 @@ export class Agent {
   }
 
   /**
+   * A sign-in page that lists ways to verify as choices (`WAY_CHOICE_SIGNAL`: "Tap Yes on your phone", "Get a security
+   * code", "Use your passkey"), nothing sent yet (4 Dec, live: such a list was read as an approval already sent, and the
+   * person was asked to approve a prompt no phone had got). The model picks one now: a way the run answers by itself
+   * first (the saved authenticator key, the mailbox, a saved passkey), else the person's quickest, an approval on their
+   * phone, else a code to their phone or email; the step it leads to goes to the person by itself.
+   */
+  private wayChoiceNote(host: string, c: Interruption): string {
+    const list = (c.signals.find((s) => s.startsWith(WAY_CHOICE_SIGNAL)) ?? "").slice(WAY_CHOICE_SIGNAL.length).trim();
+    const passkey = !!this.opts.hasPasskey?.(host);
+    const own = [
+      this.secrets.totpFor(host) ? "a code from an authenticator app (filled in from the saved key)" : "",
+      this.opts.mailbox && this.opts.codeSource ? "a code by email (read from the person's mailbox)" : "",
+      passkey ? "the passkey (saved in this browser)" : "",
+    ].filter(Boolean);
+    const quick = `an approval on the person's phone ("Tap Yes", a notification), else a code sent to their phone or email`;
+    return (
+      `${host} asks which way to verify the sign-in: ${list}. Nothing has been sent yet. Choose one now: ${own.length ? `${own.join(", or ")}; else ${quick}` : quick}` +
+      `${passkey ? "" : "; never a passkey or security key (it stays on the person's own device)"}. What it leads to (an approval with its number, a code) goes to the person by itself: do not ask them which way, and do not wait on this page.`
+    );
+  }
+
+  /**
    * A push approval the saved authenticator key or the connected mailbox could replace: once per site, the
    * model is sent to the page's other way to verify, and the code page that follows is filled by itself.
    * With only the mailbox, the page must offer another way ("Try another way"): many accounts have no
@@ -7523,7 +7553,7 @@ export class Agent {
    * (onIntervention), while the page is watched. With `fromModel` (ask_user kind "code") and no person to
    * hand it to, null: the caller asks through askUser instead.
    */
-  private async handOver(x: HandOver): Promise<{ note: string; snap?: Snapshot } | null> {
+  private async handOver(x: HandOver): Promise<HandedOver | null> {
     this.codePassed = false;
     // A bank's OTP or approval during a payment: once past it, the page's payment state (done, failed, still processing,
     // waited for) is the note; never the sign-in's after-code reload (a payment page is never reloaded).
@@ -7534,11 +7564,65 @@ export class Agent {
       const after = await this.payAfterHandOff(flow, true).catch(() => null);
       return after ? { note: [out.note, after].filter(Boolean).join(" "), ...(out.snap ? { snap: out.snap } : {}) } : out;
     }
-    const out = await this.handOverOnce(x);
+    let out = await this.handOverOnce(x);
+    // Where the person's answer led, read before the model reads the page.
+    const moved = out && !this.stopRequest ? await this.signInMovedOn(x, out).catch(() => null) : null;
+    if (out && moved) {
+      let was = out.note;
+      if (out.still) {
+        // The hand-over stopped watching before the page moved on: the step was passed after all.
+        x.event("resolved");
+        if (x.c.category === "otp" || x.c.category === "magic_link") this.codePassed = true;
+        await this.cleared({ category: x.c.category, vendor: x.c.vendor, host: x.host, url: this.page.url, by: "person", waitedMs: 0 });
+        was = `The person's answer went through: ${x.host} moved on from ${signInStepWords(x.c)}.`;
+      }
+      this.lastSnapshot = moved.snap;
+      if (moved.next) {
+        if (this.codePassed) this.flows.accepted(siteOf(x.host));
+        this.chainDepth++;
+        try {
+          const then = await this.interruptionOn(moved.next.result, moved.next.input, moved.next.snap);
+          return { note: [was, `${x.host} then asked for ${signInStepWords(moved.next.result)}.`, then.note].filter(Boolean).join(" "), snap: then.snap ?? moved.snap };
+        } finally {
+          this.chainDepth--;
+        }
+      }
+      out = { note: `${was} Continue from here.`, snap: moved.snap };
+    }
     if (this.codePassed) this.flows.accepted(siteOf(x.host));
     if (!out || !this.codePassed || x.c.category !== "otp") return out;
     const after = await this.afterCodeAccepted(x.host).catch(() => null);
     return after ? { note: [out.note, after.note].filter(Boolean).join(" "), ...(after.snap ? { snap: after.snap } : out.snap ? { snap: out.snap } : {}) } : out;
+  }
+
+  /**
+   * Where a sign-in step handed to the person led, read before the model reads the page (4 Dec, live: after the person's
+   * code a provider asked for an approval on their phone, a number to tap; the hand-over had stopped watching 10 s after
+   * the code, while the provider was still checking it, and told the model the page "still asks for it", so the model
+   * went looking for another way to verify and the person's card came 40 s later, from the list of ways, with no
+   * number). The page is read again: another step in the way (a code, an approval with its number, a link, a passkey,
+   * a sign-in page, a check) is `next`, handed over at once by the caller. A step the hand-over called still there is
+   * watched `NEXT_STEP_MS` more while the page shows it unchanged and does not call the answer wrong; a page past it with
+   * nothing in the way is then the step passed. Null: the same step, or (after a step the hand-over saw go) nothing new.
+   */
+  private async signInMovedOn(x: HandOver, out: HandedOver): Promise<{ snap: Snapshot; next?: { result: Interruption; input: InterruptInput; snap: Snapshot } } | null> {
+    if (!HANDED_SIGN_IN_STEPS.has(x.c.category) || this.chainDepth >= MAX_CHAINED_STEPS) return null;
+    const until = Date.now() + (out.still ? NEXT_STEP_MS : 0);
+    for (;;) {
+      if (this.opts.signal?.aborted || this.page.closed) return null;
+      const snap = await captureSnapshot(this.page, { viewportBand: 1 }).catch(() => null);
+      const read = snap ? await readPage(this.page, snap) : null;
+      if (read?.state === "known") {
+        const r = read.result;
+        if (!(r.blocking && r.category === x.c.category)) {
+          if (r.blocking) return { snap: read.snap, next: { result: r, input: read.input, snap: read.snap } };
+          return out.still ? { snap: read.snap } : null;
+        }
+        if (CODE_REFUSED_TEXT.test(pageText(read.snap).slice(0, 4_000))) return null;
+      }
+      if (Date.now() >= until) return null;
+      await sleep(1_000);
+    }
   }
 
   /**
@@ -7631,7 +7715,7 @@ export class Agent {
     return `Not asked: ${host} refused the sign-in after a right code earlier in this run (it showed "${said}" and stayed signed out after a reload), so another code would be refused the same way. Do not sign in again; say in your answer that ${host} refused the sign-in after the code, and go on with what can be done signed out.`;
   }
 
-  private async handOverOnce(x: HandOver): Promise<{ note: string; snap?: Snapshot } | null> {
+  private async handOverOnce(x: HandOver): Promise<HandedOver | null> {
     let { c, before, cur, message } = x;
     const { host, event } = x;
     const policy = this.challenge.forSite(siteOf(host));
@@ -7894,8 +7978,9 @@ export class Agent {
       if (personGave)
         return {
           note: `The person's code was typed into the code field on ${host}, but ${out.verified ? "the page still asks for it" : "the page did not move on"}${unverified}. Look at the page: if the page says the code is wrong or has expired, call ask_user with kind "code" for a new one. Otherwise (a box empty, a Verify / Continue / Submit button not pressed) type {{user_code}} again (it stays valid for 5 minutes, on ${host} only) and press that button; do not ask the person for another code first.`,
+          still: true,
         };
-      return { note: `The person was asked to handle the ${c.category.replace("_", " ")} on ${host}, but ${out.verified ? "the page still shows it" : "it was not seen to go"}${unverified}. Check the page before continuing.` };
+      return { note: `The person was asked to handle the ${c.category.replace("_", " ")} on ${host}, but ${out.verified ? "the page still shows it" : "it was not seen to go"}${unverified}. Check the page before continuing.`, still: true };
     }
     if (out.kind === "skipped" || out.kind === "how") return { note: "" }; // not offered here (acceptSkip and acceptHow are false)
     event("resolved", out.waitedMs);
@@ -10231,6 +10316,36 @@ const PLACE_FIELD = /\b(address|location|area|pincode|pin code|postcode|zip|city
 /** How long a site's answer to an accepted code is read for a failure message (`afterCodeAccepted`): it came 1.5 s after on 25 Nov. */
 const AFTER_CODE_MS = 3_000;
 
+/**
+ * How much longer a sign-in step the person answered is watched for the page to move on, after the hand-over's own wait
+ * (`signInMovedOn`): 4 Dec, live, a provider took about 10 s after the person's code to show its next step.
+ */
+const NEXT_STEP_MS = 10_000;
+/** Sign-in steps handed over one after another before the model reads the page (`signInMovedOn`). */
+const MAX_CHAINED_STEPS = 3;
+/** Sign-in steps the person is handed (`handOver`) whose next page is read before the model's (`signInMovedOn`). */
+const HANDED_SIGN_IN_STEPS: ReadonlySet<string> = new Set(["otp", "push_approval", "magic_link", "passkey"]);
+/** A page saying the code it was given is wrong or expired: the step did not move on, and is not waited for. */
+const CODE_REFUSED_TEXT = /\b(wrong|incorrect|invalid|expired|not valid|didn'?t match|doesn'?t match|does not match)\b[^.\n]{0,40}\b(code|otp|pin|passcode)\b|\b(code|otp|pin|passcode)\b[^.\n]{0,40}\b(is |was )?(wrong|incorrect|invalid|expired|not valid|didn'?t work)\b/i;
+
+/** A sign-in step in the person's words, for what the model is told it led to. */
+function signInStepWords(c: Pick<Interruption, "category" | "displayNumber">): string {
+  switch (c.category) {
+    case "otp":
+      return "a verification code";
+    case "push_approval":
+      return `an approval on the person's phone${c.displayNumber ? ` (the number ${c.displayNumber} to tap)` : ""}`;
+    case "magic_link":
+      return "a sign-in link";
+    case "passkey":
+      return "a passkey";
+    case "login":
+      return "a sign-in step";
+    default:
+      return c.category.replace("_", " ");
+  }
+}
+
 /** How long a submit button the page disabled while it checks the typed values gets to come back (`beforeSubmit`). */
 const SUBMIT_ENABLED_MS = 3_000;
 /** Page JS: whether the form holding the focused field (else the page) shows a line saying it is still checking what was typed. */
@@ -10248,6 +10363,13 @@ function siteErrorOn(snap: Snapshot, site: string): { lines: string[]; snap: Sna
   } catch {
     return null;
   }
+}
+
+/** What a hand-over leaves the model: its note and the page it ended on; `still`, the page still showed the step when it stopped watching. */
+interface HandedOver {
+  note: string;
+  snap?: Snapshot;
+  still?: true;
 }
 
 /** What `handOver` is given. */

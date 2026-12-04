@@ -1497,24 +1497,62 @@ function detectAuthStep(m: Model, v: View, ctxKnown: boolean): Hit | null {
   const gateLike = small || ctxKnown;
   if (!gateLike && !(ctx && medium(v))) return null;
   const textInputs = v.inputs.filter((i) => !i.inSearch && i.inViewport);
-  const push = gateLike ? PUSH_TEXT.find((re) => re.test(v.lower)) : undefined;
+  // A page that lists ways to verify as choices ("Choose a way to verify": "Tap Yes on your phone or tablet", "Get a
+  // security code", "Use your passkey") has sent nothing yet: a step's words count only in what the page says, never in
+  // its options (4 Dec, live: a provider's list of ways read as a phone approval sent, and the person was asked to
+  // approve a prompt no phone had got).
+  const choices = gateLike ? wayChoices(v) : [];
+  const said = choices.length >= 2 ? proseOf(v).lower : v.lower;
+  const push = gateLike ? PUSH_TEXT.find((re) => re.test(said)) : undefined;
   if (push) {
     const dn = findDisplayNumber(v);
     const vendor = /okta verify/.test(v.lower) ? "okta" : /duo (push|mobile)/.test(v.lower) ? "duo" : /microsoft authenticator|authenticator app/.test(v.lower) && m.u && /microsoft|live\.com/.test(m.u.hostname) ? "microsoft" : /github mobile/.test(v.lower) ? "github" : undefined;
-    return { category: "push_approval", vendor, blocking: true, needs: "approve_on_device", ...(dn ? { displayNumber: dn } : {}), signals: [`push prompt text "${push.exec(v.lower)?.[0] ?? ""}"`, ...(dn ? [`number to match: ${dn}`] : []), ...(ctx ? [ctx] : [])] };
+    return { category: "push_approval", vendor, blocking: true, needs: "approve_on_device", ...(dn ? { displayNumber: dn } : {}), signals: [`push prompt text "${push.exec(said)?.[0] ?? ""}"`, ...(dn ? [`number to match: ${dn}`] : []), ...(ctx ? [ctx] : [])] };
   }
-  const passkey = gateLike ? PASSKEY_TEXT.find((re) => re.test(v.lower)) : undefined;
+  const passkey = gateLike ? PASSKEY_TEXT.find((re) => re.test(said)) : undefined;
   if (passkey && textInputs.length === 0) {
-    return { category: "passkey", blocking: true, needs: "login_in_live_view", signals: [`passkey / security key prompt "${passkey.exec(v.lower)?.[0] ?? ""}"`, "a hosted browser cannot complete a passkey or QR / phone sign-in (the key stays on the person's own device); pick another sign-in method in the live view, or a passkey saved with pilotfish answers it", ...(ctx ? [ctx] : [])] };
+    return { category: "passkey", blocking: true, needs: "login_in_live_view", signals: [`passkey / security key prompt "${passkey.exec(said)?.[0] ?? ""}"`, "a hosted browser cannot complete a passkey or QR / phone sign-in (the key stays on the person's own device); pick another sign-in method in the live view, or a passkey saved with pilotfish answers it", ...(ctx ? [ctx] : [])] };
   }
-  const strongMagic = MAGIC_STRONG.find((re) => re.test(v.lower));
-  const weakMagic = MAGIC_WEAK.test(v.lower);
+  const strongMagic = MAGIC_STRONG.find((re) => re.test(said));
+  const weakMagic = MAGIC_WEAK.test(said);
   // Strong phrasing ("we sent you a sign-in link") may sit on a medium auth page; bare "check your email" needs a gate.
-  if ((strongMagic && (weakMagic || /\b(sent|emailed|check)\b/.test(v.lower))) || (weakMagic && ctx && gateLike)) {
+  if ((strongMagic && (weakMagic || /\b(sent|emailed|check)\b/.test(said))) || (weakMagic && ctx && gateLike)) {
     const hint = codeHint(v);
     return { category: "magic_link", blocking: true, needs: "approve_on_device", input: { kind: "link", ...(hint ? { hint } : {}) }, signals: [strongMagic ? "sign-in link sent text" : "\"check your email\" on an auth page", ...(ctx ? [ctx] : [])] };
   }
+  // The choice itself: a sign-in step the agent answers by picking a way (`WAY_CHOICE_SIGNAL`), never a form to fill.
+  if (choices.length >= 2 && textInputs.length === 0) {
+    return { category: "login", blocking: true, needs: "login_in_live_view", signals: [`${WAY_CHOICE_SIGNAL} ${choices.map((c) => `"${c}"`).join(", ")}`, ...(ctx ? [ctx] : [])] };
+  }
   return null;
+}
+
+/** The signal of a page that lists ways to verify a sign-in as choices (`wayChoices`); the agent reads it by this start. */
+export const WAY_CHOICE_SIGNAL = "choice of ways to verify:";
+/** An option that names a way to verify: an approval on a device, a code (and where it goes), a link, a passkey or key. */
+const WAY_OPTION = /\b(tap yes|approve|notification|prompt|(security|verification|sign[- ]in|one[- ]time|backup|recovery|\d[- ]digit) code|get a code|code (by|via|to|from)|text message|sms|phone call|authenticator|passkey|security key|recovery (e-?mail|phone)|sign[- ]in link)\b|^(e-?mail|text|call|send)\b/;
+/** Controls that lead elsewhere rather than name a way: help, another-way lists, resends, recovery of a password. */
+const NOT_A_WAY = /\b(forgot|reset|create|sign up|register|help|learn more|another way|other ways|more ways|resend|cancel|back)\b/;
+
+/**
+ * The options a page offers as ways to verify a sign-in: visible controls (links, buttons, options, radios) whose own
+ * words name a way (`WAY_OPTION`), at most 8, each as the page words it; deduplicated. Two or more make the page a choice.
+ */
+function wayChoices(v: View): string[] {
+  const out: string[] = [];
+  for (const e of v.elements) {
+    if (!e.visible || out.length >= 8) continue;
+    const role = e.role ?? e.attrs["role"] ?? "";
+    if (!(isInteractive(e) || CONTROL_ROLES.has(role))) continue;
+    // The outermost control only: an option's inner link or button is the same choice.
+    if (ancestors(e, 6).some((a) => a.visible && (isInteractive(a) || CONTROL_ROLES.has(a.role ?? a.attrs["role"] ?? "")))) continue;
+    if (e.tag === "input" || e.tag === "select" || e.tag === "textarea") continue;
+    const t = textOfNode(e, 160);
+    const low = t.toLowerCase();
+    if (!t || t.length > 120 || !WAY_OPTION.test(low) || NOT_A_WAY.test(low)) continue;
+    if (!out.includes(t)) out.push(t);
+  }
+  return out;
 }
 
 /** Location cues: an identity-provider host, a login path, or a login title. */

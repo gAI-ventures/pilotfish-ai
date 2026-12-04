@@ -203,6 +203,59 @@ export class SecretBroker {
   }
 
   /**
+   * `text` with every placeholder of a value two secrets share written as the one name that value shows as now (the
+   * newest: `recent`), so one value reads as one name wherever it is, whoever wrote it. 4 Dec, live: the person's email,
+   * saved for two sites, showed as one site's name on a page read before the other site's login was typed and as the
+   * other's after; the model's answer used the first, the page the second, and the end check, seeing two hidden values,
+   * failed the run. Only placeholders are rewritten here, never a value.
+   */
+  canonical(text: string, named?: ReadonlyMap<string, string>): string {
+    if (!text.includes("{{")) return text;
+    let now = named;
+    if (!now) {
+      const m = new Map<string, string>();
+      for (const [name, spec] of this.secrets) {
+        if (!spec.value || spec.value.length < 3) continue;
+        const was = m.get(spec.value);
+        if (!was || (this.recent.get(name) ?? 0) > (this.recent.get(was) ?? 0)) m.set(spec.value, name);
+      }
+      now = m;
+    }
+    const alias = new Map<string, string>();
+    for (const [name, spec] of this.secrets) {
+      const to = spec.value ? now.get(spec.value) : undefined;
+      if (to && to !== name) alias.set(name, to);
+    }
+    for (const [value, name] of this.retired) {
+      const to = now.get(value);
+      if (to && to !== name) alias.set(name, to);
+    }
+    if (!alias.size) return text;
+    return text.replace(/\{\{([a-zA-Z0-9_.-]+)\}\}/g, (m, n: string) => (alias.has(n) ? `{{${alias.get(n)}}}` : m));
+  }
+
+  /**
+   * The person's own sign-in identity behind the placeholders in `text` (an email, a phone number, a username: names
+   * `PERSON_ID_NAME`), by name, for the person to read where an answer, a card or a message names it (4 Dec, live: the
+   * answer gave the account's email as its placeholder, and the person read "{{…username}}"). Never a password, a code,
+   * a card or a payment detail, nor a value that reads as a card number. The host shows these to the person only; a model
+   * never gets them.
+   */
+  personValues(text: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!text.includes("{{")) return out;
+    for (const m of text.matchAll(/\{\{([a-zA-Z0-9_.-]+)\}\}/g)) {
+      const name = m[1]!;
+      if (name in out || !PERSON_ID_NAME.test(name)) continue;
+      let value = this.secrets.get(name)?.value;
+      if (!value) for (const [v, n] of this.retired) if (n === name) value = v;
+      if (!value || value.length > 200 || /^\D*(?:\d[\s-]?){13,19}\D*$/.test(value)) continue;
+      out[name] = value;
+    }
+    return out;
+  }
+
+  /**
    * The names of the placeholders in `text` that stand for a value this broker masks (a held, expired or retired
    * secret's, a typed form's, an authenticator code's), each once, in order of appearance: what a page showed there is
    * that value, hidden. A `{{word}}` it never masks as (a site's own template left unfilled) is not one.
@@ -359,6 +412,7 @@ export class SecretBroker {
     };
     for (const [name, spec] of this.secrets) if (spec.value && spec.value.length >= 3) take(spec.value, name);
     for (const [form, name] of this.typedForms) take(form, name);
+    out = this.canonical(out, named);
     const mask = (text: string, value: string, ph: string) => (this.bounded.has(value) ? maskNumber(text, value, ph) : maskValue(text, value, ph));
     for (const [value, name] of [...named].sort((a, b) => b[0].length - a[0].length)) out = mask(out, value, `{{${name}}}`);
     for (const code of this.issued.keys()) out = out.split(code).join("{{totp_code}}");
@@ -400,6 +454,13 @@ export function guardedView(broker: SecretBroker, onHit: (() => void) | null): S
   return view;
 }
 
+
+/**
+ * Secret names that hold the person's own sign-in identity, which the person may read back (`personValues`): a saved
+ * or typed username, email or phone ("<site>.username", "<site>.entered_phone", "<site>.signup_email"). Passwords,
+ * codes, keys and payment details never match.
+ */
+export const PERSON_ID_NAME = /(?:^|\.)(?:username|entered_username|entered_email|entered_phone|signup_email|email|phone|mobile)$/;
 
 /**
  * Put where a password typed into a password field would appear in output (see SecretBroker.addTyped). Private-use

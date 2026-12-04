@@ -332,6 +332,38 @@ describe("tier C: snapshot", () => {
     expect(asks.input?.hint).toBeUndefined();
   });
 
+  it("4 Dec: a provider's list of ways to verify is a choice, never an approval sent; its approval page keeps the number to tap", () => {
+    for (const base of ["https://accounts.google.com", "https://accounts.example"]) {
+      const intro = () => E("p", {}, ["To help keep your account safe, the provider wants to make sure it's really you trying to sign in. ", E("a", { href: "/help" }, ["Learn more"])]);
+      // The approval page: the number big, the words in a line (with bold parts), a resend and a "More ways" link.
+      const dp = classify({ snapshot: S(`${base}/v3/signin/challenge/dp`, [E("h1", {}, ["Verify it's you"]), intro(), E("div", {}, ["41"], { rect: { x: 600, y: 400, width: 80, height: 60 } }), E("h2", {}, ["Check your phone"]), E("p", {}, ["The provider sent a notification to your phone. Tap ", E("b", {}, ["Yes"]), " on the notification, then tap ", E("b", {}, ["41"]), " on your phone to verify it's you."]), E("div", { role: "link", tabindex: "0" }, ["Resend it"], { ref: "e1" }), E("button", {}, ["More ways to verify"], { ref: "e2" })]) });
+      expect([dp.category, dp.displayNumber]).toEqual(["push_approval", "41"]);
+    }
+    // The list of ways, as options: on the provider's host it is the choice (nothing sent), with the options named.
+    const ways = (h1: string) => [
+      E("h1", {}, [h1]),
+      E("p", {}, ["ada@example.com"]),
+      E("h2", {}, ["Choose a way to verify"]),
+      E("ul", {}, [
+        E("li", {}, [E("div", { role: "link", tabindex: "0" }, ["Tap ", E("b", {}, ["Yes"]), " on your phone or tablet"], { ref: "e1" })]),
+        E("li", {}, [E("div", { role: "link", tabindex: "0" }, ["Use your phone or tablet to get a security code (even if it's offline)"], { ref: "e2" })]),
+        E("li", {}, [E("div", { role: "link", tabindex: "0" }, ["Use your passkey"], { ref: "e3" })]),
+      ]),
+    ];
+    const sel = classify({ snapshot: S("https://accounts.google.com/v3/signin/challenge/selection", ways("Verify it's you")) });
+    expect(sel.category).toBe("login");
+    expect(sel.signals[0]).toContain("choice of ways to verify:");
+    expect(sel.signals[0]).toContain('"Tap Yes on your phone or tablet"');
+    // On any site's small page too.
+    const plain = classify({ snapshot: S("https://a.example/verify/ways", ways("2-Step Verification")) });
+    expect([plain.category, plain.signals[0]?.startsWith("choice of ways to verify:")]).toEqual(["login", true]);
+    // A real approval page with one other way linked stays the approval; so does a list with a line saying one was sent.
+    const sent = classify({ snapshot: S("https://a.example/verify", [E("h1", {}, ["Check your phone"]), E("p", {}, ["We sent a notification to your phone. Tap Yes on it to sign in."]), E("a", { href: "/code" }, ["Use a code from your authenticator app instead"])]) });
+    expect(sent.category).toBe("push_approval");
+    const sentWithList = classify({ snapshot: S("https://accounts.google.com/v3/signin/challenge/dp", [E("h1", {}, ["Verify it's you"]), E("p", {}, ["We sent a notification to your phone. Tap Yes on it to sign in."]), ...ways("Other ways").slice(2)]) });
+    expect(sentWithList.category).toBe("push_approval");
+  });
+
   it("autocomplete=one-time-code", () => {
     const snap = S("https://a.example/sessions/two-factor", [E("h1", {}, ["Two-factor authentication"]), E("label", {}, ["Authentication code"]), E("input", { autocomplete: "one-time-code", inputmode: "numeric", maxlength: "6", name: "app_otp" }, [], { ref: "e3" }), E("p", {}, ["Open your two-factor authenticator (TOTP) app or browser extension to view your authentication code."])]);
     const r = classify({ snapshot: snap });
