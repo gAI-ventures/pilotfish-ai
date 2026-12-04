@@ -536,9 +536,12 @@ export interface AgentOptions {
   /**
    * A sign-in on `site` finished: the password step and any code, link or app approval after it are
    * done and the page has moved past them. Not called on the 2FA page itself. `by`: a saved login
-   * ("saved"), the person ("person": typed on our page or in the live view), or a saved passkey.
+   * ("saved"), the person ("person": typed on our page or in the live view), or a saved passkey. `password`: a saved or
+   * given password was typed into the site's password field on the way. A sign-in through an identity provider ("Continue
+   * with Google") whose login was typed in this run is reported for the provider too, once the site behind it is signed
+   * in: the provider's own pages are left by then, so no look of theirs ever finishes it.
    */
-  onSignedIn?: (e: { site: string; host: string; url: string; by: "saved" | "person" | "passkey" }) => void | Promise<void>;
+  onSignedIn?: (e: { site: string; host: string; url: string; by: "saved" | "person" | "passkey"; password?: true }) => void | Promise<void>;
   /**
    * The task's site works by place (the start-context step's `byPlace`, read when asked: it may arrive after the run
    * starts). Then the first search waits until the run has set the site's delivery address or location (`placeGate`).
@@ -605,7 +608,7 @@ export interface AgentOptions {
    * hand-off): the host asks the person, and on their yes returns the details (it generates the password
    * and saves the login once it works); `declined` otherwise.
    */
-  onSignup?: (r: { site: string; host: string; url: string; reason: string }) => Promise<SignupDetails | { declined: string }>;
+  onSignup?: (r: { site: string; host: string; url: string; reason: string; provider?: string }) => Promise<SignupDetails | { declined: string }>;
   /**
    * A site offers to create a passkey (ask_user kind "passkey"): the host asks the person once per site
    * whether pilotfish may keep one ("approved": the browser's authenticator will make it), "declined", or
@@ -1932,13 +1935,19 @@ export class Agent {
   private readonly secretTries = new Map<string, number>();
   /** Sites where a saved or entered login (not a code) was typed in this run. */
   private readonly typedLogins = new Set<string>();
+  /** Sites where such a login's password went into a password field in this run (`onSignedIn`'s `password`). */
+  private readonly typedPasswords = new Set<string>();
   /**
    * Sign-ins under way, by site: who is signing in, and whether a login must be typed first (a saved
    * one, or one the person entered on pilotfish's page; `via`: typed on that identity provider's site
    * for this one). onSignedIn fires once a page is past them. `cookies`: the site's session cookies when
    * the sign-in was handed over (the live view, a passkey); it counts only once one of them is new or
-   * changed, so a sign-in form the person closed is no sign-in.
+   * changed, so a sign-in form the person closed is no sign-in. `base`: for one through a provider, the site's
+   * session cookies when it sent the run there; with the provider's own session already in the browser (restored from
+   * an earlier run) nothing is typed, and a session cookie new since then says the site took the account.
    */
+  /** Sites an account was approved to be made on with the person's saved provider account in this run (once a site). */
+  private readonly providerSignup = new Set<string>();
   /** Sites whose sign-in the person skipped this run: the run goes on as a guest there, and is never asked again. */
   private readonly skippedSignIn = new Set<string>();
   /**
@@ -1980,7 +1989,7 @@ export class Agent {
   private readonly codeWaited = new Map<string, number>();
   /** Sites that refused the sign-in after a right code in this run, with the message they showed (`reloadAfterCodeError`). */
   private readonly codeRefused = new Map<string, string>();
-  private readonly signingIn = new Map<string, { by: "saved" | "person" | "passkey"; typed: boolean; via?: string; cookies?: Set<string> }>();
+  private readonly signingIn = new Map<string, { by: "saved" | "person" | "passkey"; typed: boolean; via?: string; cookies?: Set<string>; base?: Set<string> }>();
   /** Sites a saved recovery code was typed on in this run: one per site, then the person. */
   private readonly recoveryTried = new Set<string>();
   /** The authenticator key's tries per code prompt (origin + path): how many, and when the last went in. */
@@ -7201,8 +7210,11 @@ export class Agent {
     const site = siteOf(host);
     const s = this.signingIn.get(site);
     // A saved or entered login counts once it was typed (on the identity provider's site, for a site
-    // signed in through one): a guest path past the form is no sign-in.
-    if (!s || (s.typed && !this.typedLogins.has(s.via ?? site))) return;
+    // signed in through one): a guest path past the form is no sign-in. Through a provider whose own session was
+    // already in the browser, nothing is typed: a session cookie of the site's, new since it sent the run there, says it.
+    if (!s) return;
+    const bySession = !!s.via && !this.typedLogins.has(s.via);
+    if (s.typed && (s.via ? bySession && !s.base : !this.typedLogins.has(site))) return;
     // A field still holding the login typed into it is a sign-in still on its way (an email typed, its code not yet
     // asked for): an email-then-code form counted as signed in before the code page came.
     if (s.typed && snap.nodes.some((n) => n.visible && n.tag === "input" && !!n.value && this.secrets.scrub(n.value) !== n.value)) return;
@@ -7226,13 +7238,62 @@ export class Agent {
         return;
       }
     }
+    if (s.typed && bySession) {
+      // Through a provider's session already in the browser: no new session cookie of the site's yet is a sign-in not
+      // yet taken (or refused). Kept for a later look; the cookies unread, unverified.
+      const now = await this.sessionCookies(site);
+      if (!onDocumentOf(this.page, snap)) return;
+      if (!now || ![...now].some((k) => !s.base!.has(k))) return;
+    }
+    // The provider's sign-in for it is finished too: the site behind it took the account. Its session is the person's to
+    // keep (the host saves it as signed in, so a later run starts with it and the provider does not ask its second steps
+    // again); the provider's own pages are left by now, so no look of theirs would ever finish it. Its login typed in this
+    // run, or the person's sign-in on it in the live view (a session cookie of the provider's new since it was handed over).
+    let provider: string | null = null;
+    if (s.via && !this.shared.signedIn.has(s.via)) {
+      const handed = this.signingIn.get(s.via)?.cookies;
+      if (this.typedLogins.has(s.via)) provider = s.via;
+      else if (handed) {
+        const now = await this.sessionCookies(s.via);
+        if (now && [...now].some((k) => !handed.has(k))) provider = s.via;
+      }
+    }
     // Checked once more, then the entry goes and the host hears, with nothing awaited in between.
     if (!onDocumentOf(this.page, snap) || this.signingIn.get(site) !== s) return;
     this.signingIn.delete(site);
+    const pv = provider ? this.signingIn.get(provider) : undefined;
+    if (provider) {
+      this.signingIn.delete(provider);
+      this.shared.signedIn.add(provider);
+      this.flows.signedIn(provider);
+    }
     this.shared.signedIn.add(site);
     this.flows.signedIn(site);
     const { clearedMs } = this.challenge.forSite(site);
-    await Promise.race([Promise.resolve().then(() => cb({ site, host, url: this.secrets.scrub(snap.url), by: s.by })).catch(() => undefined), sleep(clearedMs)]);
+    const pw = (x: string) => (this.typedPasswords.has(x) ? { password: true as const } : {});
+    const tell = async () => {
+      if (provider) await Promise.resolve(cb({ site: provider, host: provider, url: `https://${provider}/`, by: pv?.by ?? s.by, ...pw(provider) })).catch(() => undefined);
+      await cb({ site, host, url: this.secrets.scrub(snap.url), by: s.by, ...pw(site) });
+    };
+    await Promise.race([Promise.resolve().then(tell).catch(() => undefined), sleep(clearedMs)]);
+  }
+
+  /**
+   * A provider's sign-in page ("Sign in with Google") reached from another site: that site signs in through it, and is
+   * finished once its own page is past every auth step, after the provider's login was typed, or, with the provider's
+   * session already in the browser and nothing typed (its account chooser), once the site has a session cookie it did
+   * not have when it sent the run here (`base`). A sign-in there typed on the site itself, or handed to the person, is
+   * left as it is.
+   */
+  private async throughProvider(host: string): Promise<void> {
+    const rp = this.relyingParty(host);
+    if (!rp || this.typedLogins.has(rp)) return;
+    const via = siteOf(host);
+    const cur = this.signingIn.get(rp);
+    if (cur && (!cur.typed || cur.cookies || (cur.via && (cur.via !== via || cur.base)))) return;
+    const base = await this.sessionCookies(rp);
+    if (this.signingIn.get(rp) !== cur) return;
+    this.signingIn.set(rp, { by: cur?.by ?? "saved", typed: true, via, ...(base ? { base } : {}) });
   }
 
   /**
@@ -7436,6 +7497,7 @@ export class Agent {
       this.stopRequest = { category: c.category, vendor: c.vendor, message };
       return { note: `Stopped: ${message}` };
     }
+    if (c.category === "login") await this.throughProvider(host);
     if (c.category === "login" && c.signals.some((s) => s.startsWith(WAY_CHOICE_SIGNAL))) {
       // A list of ways to verify, nothing sent yet: the model picks one now, and what it leads to is handed over.
       event("left_to_model");
@@ -7445,10 +7507,8 @@ export class Agent {
       event("credentials");
       // A saved login is about to be used: the sign-in is finished once a page of the site is past it.
       if (!this.signingIn.has(siteOf(host))) this.signingIn.set(siteOf(host), { by: "saved", typed: c.category === "login" });
-      // On an identity provider ("Sign in with Google"), the site that sent the run there signs in through
-      // it: finished once that site's own page is past every auth step (the login typed on the provider).
-      const rp = c.category === "login" ? this.relyingParty(host) : null;
-      if (rp && !this.signingIn.has(rp)) this.signingIn.set(rp, { by: "saved", typed: true, via: siteOf(host) });
+      // On an identity provider ("Sign in with Google"), the site that sent the run there signs in through it
+      // (`throughProvider`, above).
       const how = this.opts.loginNote?.(siteOf(host));
       return { note: `A sign-in form is shown on ${host}; credentials for it are available as ${this.secrets.namesFor(host).map((n) => `{{${n}}}`).join(", ")}.${how ? ` ${how}` : ""} Tick "Keep me signed in" / "Remember me" when shown.` };
     }
@@ -8578,6 +8638,7 @@ export class Agent {
     if (over.length) return `Refused: ${over.map((n) => `{{${n}}}`).join(", ")} was already typed twice on ${site} in this run. Stop and report what the site says.`;
     for (const n of kept) this.secretTries.set(this.triesKey(host, n), (this.secretTries.get(this.triesKey(host, n)) ?? 0) + 1);
     if (kept.some((n) => !this.secrets.isTotp(n))) this.typedLogins.add(site);
+    if (password && !fresh && kept.some((n) => !this.secrets.isTotp(n))) this.typedPasswords.add(site);
     return null;
   }
 
@@ -8839,7 +8900,8 @@ export class Agent {
         const site = siteOf(host);
         const names = this.secrets.addLogin(p.site, out.username, out.password, "entered", p.hosts);
         event("credentials", out.waitedMs);
-        this.signingIn.set(site, { by: "person", typed: true });
+        // Typed on the provider's pages, for this site: finished once this site's page is past every auth step.
+        this.signingIn.set(site, { by: "person", typed: true, via: p.site });
         this.givenSignIn.set(site, { way: "provider", names: [names.username, names.password], told: 0, provider: p.provider, providerSite: p.site });
         return await this.withEvidence(async () => undefined, label, () => this.givenBrief(site, null), { settle: false });
       }
@@ -9020,6 +9082,20 @@ export class Agent {
    * used as if the person gave it in this run (their saved login is their standing yes for it), so they are not asked.
    */
   private savedProviderLogin(site: string, seen: SignInSeen): GivenSignIn | undefined {
+    const g = this.providerLoginFor(site, seen);
+    if (!g) return undefined;
+    this.givenSignIn.set(site, g);
+    // Typed on the provider's pages, for this site (before, nothing typed on the site itself ever finished it).
+    this.signingIn.set(site, { by: "person", typed: true, via: g.providerSite! });
+    return g;
+  }
+
+  /**
+   * The person's saved login with a provider the page offers, as `savedProviderLogin` would use it (their standing yes),
+   * else undefined: none saved, the site's own login saved, an account they want asked about first and their words not
+   * naming the provider, or their words saying they sign in themselves.
+   */
+  private providerLoginFor(site: string, seen: SignInSeen): GivenSignIn | undefined {
     // The site's own saved login comes first.
     if (this.secrets.namesFor(site).length) return undefined;
     const words = this.opts.personWords ?? ownWordsOf(this.runTask);
@@ -9034,10 +9110,7 @@ export class Agent {
       const u = names.find((n) => /user|email|login|entered_username/i.test(n));
       const pw = names.find((n) => /pass/i.test(n));
       if (!u || !pw) continue;
-      const g = { way: "provider" as const, names: [u, pw], told: 0, provider: p.provider, providerSite: p.site };
-      this.givenSignIn.set(site, g);
-      this.signingIn.set(site, { by: "person", typed: true });
-      return g;
+      return { way: "provider" as const, names: [u, pw], told: 0, provider: p.provider, providerSite: p.site };
     }
     return undefined;
   }
@@ -9103,9 +9176,33 @@ export class Agent {
     const host = safeHost(this.page.url);
     const site = siteOf(host);
     if (!this.opts.onSignup) return err(`Creating an account needs the person, and none is available here. If they may already have one, ask with kind "login"; otherwise finish saying an account on ${site} is needed.`);
-    const r = await this.opts.onSignup({ site, host, url: this.page.url, reason: clip(reason, 300) });
+    // The person's saved account with a provider the page offers ("Sign up with Google"): the account is made with it, as
+    // a person signs up with the account their browser is signed in to (no new password, no email to verify), once a
+    // site in a run; asked again (that way did not work), an email and a new password.
+    const now = await captureSnapshot(this.page, { viewportBand: 1, ...(this.lastSnapshot ? { previous: this.lastSnapshot } : {}) }).catch(() => this.lastSnapshot);
+    const via = now && !this.providerSignup.has(site) ? this.providerLoginFor(site, readSignIn(now.nodes)) : undefined;
+    const r = await this.opts.onSignup({ site, host, url: this.page.url, reason: clip(reason, 300), ...(via ? { provider: via.provider! } : {}) });
     if ("declined" in r) return ok(`The person did not approve creating an account on ${site}${r.declined ? ` (${r.declined})` : ""}. Do not sign up: do what the task allows without an account, or finish and say an account is needed.`, "ask_user: signup declined");
+    if (via && r.provider === via.provider) {
+      this.providerSignup.add(site);
+      this.givenSignIn.set(site, via);
+      this.signingIn.set(site, { by: "person", typed: true, via: via.providerSite! });
+      return ok(this.providerSignupBrief(site, via, r.name), "ask_user: signup approved");
+    }
     return ok(this.signupBrief(site, r), "ask_user: signup approved");
+  }
+
+  /** How to make the account with the person's saved provider account (`askSignup`). */
+  private providerSignupBrief(site: string, g: GivenSignIn, name?: string): string {
+    const [u, p] = g.names;
+    const who = g.provider!;
+    return (
+      `The person approved creating an account on ${site} with their ${who} account, and its login is at hand. Press ${site}'s own "Sign up with ${who}" / "Continue with ${who}" button (it may open a new tab or a popup: work in it). ` +
+      `On ${who}'s own sign-in page (${g.providerSite}), type {{${u}}} as the email or username and continue, then {{${p}}} as the password and continue (the values stay hidden from you; they work only on ${g.providerSite}). If ${who} lists the account already signed in, pick it. ` +
+      `When ${who} asks for a code, call ask_user with kind "code"; when it asks the person to approve on their phone, call ask_user with kind "login" saying so. A screen asking to let ${site} see the account's name and email is part of this: continue it. ` +
+      `Back on ${site}, finish what making the account asks${name ? ` (the name on the account is ${name})` : ""}: tick only what it needs (the terms, yes; marketing emails and newsletters, no); for anything else you do not have (a phone number, a date of birth, an address), ask the person with ask_user. ` +
+      `Never type the ${who} login on ${site} itself. If ${site} shows no ${who} button, or ${who} refuses, call ask_user with kind "signup" again to make the account with an email and a new password instead.`
+    );
   }
 
   /**

@@ -488,7 +488,8 @@ phone number and a texted code, an email and a code or link, an email or usernam
 providers), and the way its form opens on; the answer page shows those ways and no others. For Google, Microsoft, Apple,
 Facebook, GitHub, LinkedIn, Amazon and Yahoo the answer page also takes that account's email and password: pilotfish
 presses the site's "Continue with Google" and signs in on Google's own page with them (typed only there), and once it
-works the login can be saved for any site that offers Google. A code page that says its tries are used up is not asked
+works the login can be saved for any site that offers Google. Google then stays signed in for later tasks, and a new
+account a task needs on a site that offers Google is made with that account (no new password). A code page that says its tries are used up is not asked
 again: the run goes back to the site's sign-in options. When pilotfish
 could not tell how the page signs in, the line asks how instead: answer it with `answer_job` and the person's own words
 ("a code to my phone", "Google"), never a password or code.

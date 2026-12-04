@@ -75,6 +75,11 @@ export interface SignupDetails {
   password: string;
   /** The person's name, for a name field. */
   name?: string;
+  /**
+   * The account is made with the person's saved account at this provider ("Google"), as the agent offered (the request's
+   * `provider`): no password of the site's own, so the host keeps none; `email` and `password` are then unused.
+   */
+  provider?: string;
 }
 
 /**
