@@ -2,6 +2,7 @@
 export { Agent, QUESTION_SYSTEM, ACCEPT_ALL_REFUSAL, askModeNote } from "./agent.js";
 export { TOP_LAPS, narration, TOOL_MARKUP, answeredBefore, questionWords, BLANK_NOTE, PAGE_NOTE_TOOLS } from "./agent.js";
 export { EMAILED_CODE, TEXTED_CODE } from "./agent.js";
+export { locateIn, type Locator } from "./agent.js";
 export { TYPED_SECRET_MARK } from "./secrets.js";
 export type { AgentOptions, AgentRead, AgentResult, PageNoteTools, StepEvent, TargetDesc, ActOutcome, ActOptions, ActFacts, Expectation, ExpectStatus, ConsentWatcher, CodeQuery, CodeFound, CodeChannel, QuestionLabel, AskMode } from "./agent.js";
 export { buildTools, DEFAULT_TOOLS, ToolInputs } from "./tools.js";

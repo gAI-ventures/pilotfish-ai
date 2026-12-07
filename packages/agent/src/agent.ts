@@ -641,6 +641,68 @@ export interface TargetDesc {
   describe: string;
 }
 
+/**
+ * An element as a person names it, for compiled connector steps: its role and accessible name, optionally its tag, the
+ * page's own attributes (`data-testid`, `placeholder`, `aria-label`, `name`, `href`…: equal, or containing the value
+ * after a leading `*`), inside a dialog, and which of the matches (`nth`, 0-based, page order). Never a ref or a
+ * generated class name. `alts` are other ways to find the same element, tried in order.
+ */
+export interface Locator {
+  role?: string;
+  name?: string;
+  /** How `name` is compared with the accessible name, case and spacing aside: "exact" (default), "contains", "regex". */
+  nameMatch?: "exact" | "contains" | "regex";
+  tag?: string;
+  attrs?: Record<string, string>;
+  within?: "dialog";
+  nth?: number;
+  /** Elements the page hides count too (default: visible only). */
+  hidden?: boolean;
+  alts?: Locator[];
+}
+
+/** The elements of `snap` (with a ref, in page order) that `loc` names. Its `alts` are not tried here. */
+export function locateIn(snap: Snapshot, loc: Locator): SnapNode[] {
+  const want = loc.name === undefined ? null : loc.nameMatch === "regex" ? safeRegex(loc.name) : norm(loc.name);
+  if (want === undefined) return [];
+  const out: SnapNode[] = [];
+  for (const n of snap.nodes) {
+    if (!n.ref || n.nodeType !== 1) continue;
+    if (!loc.hidden && !n.visible) continue;
+    if (loc.tag && n.tag !== loc.tag.toLowerCase()) continue;
+    if (loc.role && n.role !== loc.role) continue;
+    if (want !== null) {
+      const name = norm(n.name);
+      if (want instanceof RegExp ? !want.test(n.name) : loc.nameMatch === "contains" ? !name.includes(want) : name !== want) continue;
+    }
+    if (loc.attrs && !Object.entries(loc.attrs).every(([k, v]) => !k.startsWith("__") && attrMatches(n.attrs[k], v))) continue;
+    if (loc.within === "dialog" && !inDialog(n)) continue;
+    out.push(n);
+  }
+  return out;
+}
+
+function attrMatches(have: string | undefined, want: string): boolean {
+  if (have === undefined) return false;
+  return want.startsWith("*") ? have.toLowerCase().includes(want.slice(1).toLowerCase()) : have === want;
+}
+
+function inDialog(n: SnapNode): boolean {
+  for (let p: SnapNode | null = n; p; p = p.parent) {
+    if (p.nodeType !== 1) continue;
+    if (p.tag === "dialog" || p.role === "dialog" || p.role === "alertdialog" || p.attrs["aria-modal"] === "true") return true;
+  }
+  return false;
+}
+
+function safeRegex(src: string): RegExp | undefined {
+  try {
+    return new RegExp(src, "i");
+  } catch {
+    return undefined;
+  }
+}
+
 /** Outcome of a single tool call run through the executor (used by the router and skill replay). */
 /** What `Agent.obstacle()` found on the page: what kind of obstacle, who can deal with it, and words for the person. */
 /**
@@ -3456,6 +3518,56 @@ export class Agent {
     this.lastSnapshot = snap;
     this.turnSnapshot = snap;
     return matchTarget(snap, target);
+  }
+
+  /**
+   * Find an element the way a person names it (role, name, attributes, inside a dialog), in a fresh whole-page look:
+   * compiled connector steps (recipe.ts) never carry a ref or a generated class. The locator, then each of its `alts`
+   * in turn; the first that matches gives the element (its `nth` among the matches, in page order). The look becomes
+   * the one `act` checks its ref against. Null when none matches.
+   */
+  async locate(loc: Locator): Promise<{ ref: string; alt: number; matches: number; describe: string } | null> {
+    const snap = await captureSnapshot(this.page, { viewportBand: Infinity, previous: this.lastSnapshot });
+    this.lastSnapshot = snap;
+    this.turnSnapshot = snap;
+    const tries = [loc, ...(loc.alts ?? [])];
+    for (let i = 0; i < tries.length; i++) {
+      const found = locateIn(snap, tries[i]!);
+      const n = found[Math.max(0, tries[i]!.nth ?? 0)];
+      if (n?.ref) return { ref: n.ref, alt: i, matches: found.length, describe: this.secrets.scrub(`${n.role || n.tag} "${clip(n.name, 60)}"`) };
+    }
+    return null;
+  }
+
+  /**
+   * The value of a read-only expression on the page (the query tool's own world: clicks, typing, submits, sending
+   * data and changing the page throw), every string scrubbed, never cut. Throws when the expression fails or loaded
+   * another page. For compiled connector steps (recipe.ts), which need the value itself, not its printed text.
+   */
+  async readValue(expression: string, timeoutMs = 10_000): Promise<unknown> {
+    const since = this.page.lastDocumentAt;
+    const value = await this.page.main.evaluate(expression, { readOnly: true, timeoutMs });
+    if (this.page.lastDocumentAt !== since) throw new Error("the read loaded another page; reads must only read");
+    return scrubDeep(value, (s) => this.secrets.scrub(s));
+  }
+
+  /**
+   * Wait for what the page set off since `since` (the requests an action started and the drawing after them, a short
+   * timer's drawing included), as the collect tool does after each scroll. For compiled connector steps (recipe.ts): a
+   * list that fetches its next rows as its end comes into view is read once they are drawn, never in the same frame.
+   */
+  async settleSince(since: number): Promise<void> {
+    await this.page.settle({ fast: true, since, expectAsync: true }).catch(() => undefined);
+  }
+
+  /** The address of the agent's current tab, secrets masked. */
+  get currentUrl(): string {
+    return this.secrets.scrub(this.page.url);
+  }
+
+  /** Why the run stopped for a person (a hard block, a never-automate check), or null while it may act. */
+  get stopped(): { category: string; vendor?: string; message: string } | null {
+    return this.stopRequest;
   }
 
   /** Compact text of the current page for planners (interactive elements only, capped). */

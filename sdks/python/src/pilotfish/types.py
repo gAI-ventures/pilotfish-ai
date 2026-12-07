@@ -10,8 +10,10 @@ from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
 
 TaskStatus = Literal["queued", "running", "needs_input", "done", "failed", "cancelled"]
 # How a task was started: the web app, the REST API, the TypeScript SDK or this one (``sdk_python``), the managed MCP,
-# a schedule or a batch; ``unknown`` for a task from before pilotfish recorded it (11 Nov 2026).
-TaskSource = Literal["app", "api", "sdk_ts", "sdk_python", "mcp", "schedule", "batch", "unknown"]
+# a schedule, a batch, a connector's tool call (``connector``), an errand (``errand``) or pilotfish's own check of a
+# connector (``maintainer``) or a Builder session's rehearsal (``builder``); ``unknown`` for a task from before
+# pilotfish recorded it (11 Nov 2026). A list leaves out ``maintainer`` and ``builder`` unless it asks for that source.
+TaskSource = Literal["app", "api", "sdk_ts", "sdk_python", "mcp", "schedule", "batch", "connector", "errand", "maintainer", "builder", "unknown"]
 BatchStatus = Literal["running", "done", "cancelled", "stopped"]
 
 
@@ -423,9 +425,203 @@ class WebhookEvent(TypedDict, total=False):
     type: str
     jobId: str
     batchId: str
+    errandId: str
+    runId: str
     at: int
     data: Dict[str, Any]
 
 
 Usage = Dict[str, Any]
 """GET /me/usage: spending by kind, day, model and task, and what is left of an allowance."""
+
+
+# A tool's health: ``unchecked`` (never checked yet), ``healthy`` (its last check passed), ``needs_repair`` (the site
+# changed or the output was wrong), ``repairing``, ``broken`` (a repair failed), ``blocked`` (the site refused access: a
+# bot check, signed out; not the tool's fault). A connector's is its worst tool's, ``empty`` with no tools.
+ToolHealth = Literal["unchecked", "healthy", "needs_repair", "repairing", "broken", "blocked"]
+
+
+class Connector(TypedDict, total=False):
+    """A connector: a site as typed tools (pilotfish's own ``catalog``, or your project's ``workspace``). ``mcp`` is its
+    own MCP server's address, ``rest`` its tools' REST address."""
+
+    id: str
+    slug: str
+    site: str
+    name: str
+    description: str
+    kind: Literal["catalog", "workspace"]
+    health: str
+    signIn: Literal["supported", "none"]
+    tools: int
+    editable: bool
+    checks: bool
+    mcp: str
+    rest: str
+    createdAt: int
+    updatedAt: int
+
+
+class ConnectorTool(TypedDict, total=False):
+    """One tool: its input and output (JSON Schema), whether it changes anything (``effect`` ``write``: ``dryRun`` stops
+    before the final step), whether it runs signed in (``signIn`` ``required``), and its health."""
+
+    name: str
+    title: str
+    description: str
+    effect: Literal["read", "write"]
+    signIn: Literal["none", "required"]
+    input: Dict[str, Any]
+    output: Dict[str, Any]
+    version: int
+    status: ToolHealth
+    lastCheckAt: Optional[int]
+    lastOkAt: Optional[int]
+    brokenSince: Optional[int]
+    cause: Optional[str]
+
+
+class ConnectorDetail(Connector, total=False):
+    toolList: List[ConnectorTool]
+
+
+class ConnectorQuestion(TypedDict, total=False):
+    id: str
+    kind: str
+    message: str
+
+
+class ConnectorCall(TypedDict, total=False):
+    """A tool's call (a pilotfish task: billed like one, in History with its replay). ``ok`` is None while it runs, then
+    True with ``data`` (the tool's output), or False with ``cause`` (``site_changed``, ``quiet_wrong``, ``tool_bug``,
+    ``access``, ``input``, ``infrastructure``), ``code`` and ``message``."""
+
+    id: str
+    status: TaskStatus
+    connector: str
+    tool: str
+    version: int
+    dryRun: bool
+    ok: Optional[bool]
+    data: Dict[str, Any]
+    cause: str
+    code: str
+    message: str
+    failedStep: Dict[str, Any]
+    stoppedBeforeFinal: Dict[str, Any]
+    account: str
+    costUsd: float
+    createdAt: int
+    finishedAt: Optional[int]
+    appUrl: str
+    answerUrl: str
+    question: ConnectorQuestion
+
+
+class ErrandStepSummary(TypedDict, total=False):
+    """A step as an errand's list shows it: a connector tool (``tool``: "<connector>/<tool>") or an agent task."""
+
+    id: str
+    tool: str
+    task: str
+    approval: str
+    onlyIfChanged: bool
+
+
+class ErrandSchedule(TypedDict, total=False):
+    """An errand's schedule: the same rules as a saved task's; each run takes ``input``."""
+
+    rule: ScheduleRule
+    describe: str
+    paused: bool
+    nextRunAt: Optional[int]
+    lastRunAt: Optional[int]
+    lastStatus: Optional[str]
+    lastRunId: Optional[str]
+    lastError: Optional[str]
+    input: Dict[str, Any]
+    warnings: List[Dict[str, Any]]
+
+
+class Errand(TypedDict, total=False):
+    """A saved workflow of connector tool calls and agent tasks. Each change of its spec is a new ``version``; ``spec`` and
+    ``resolved`` (each tool step as the connector and tool it names) come with one errand."""
+
+    id: str
+    name: str
+    description: str
+    version: int
+    steps: List[ErrandStepSummary]
+    tools: List[str]
+    inputs: Dict[str, Any]
+    spec: Dict[str, Any]
+    resolved: Dict[str, Dict[str, Any]]
+    webhookUrl: Optional[str]
+    runs: int
+    lastRunAt: Optional[int]
+    schedule: Optional[ErrandSchedule]
+    project: str
+    createdAt: int
+    updatedAt: int
+    url: str
+    appUrl: str
+
+
+# ``waiting``: on a person's yes (``wait["kind"]`` approval) or a tool's repair (``repair``); the others are where it ended.
+ErrandRunState = Literal["running", "waiting", "done", "failed", "stopped", "cancelled"]
+
+
+class ErrandRunStep(TypedDict, total=False):
+    """One step of a run. ``jobs``: every task it made (a retry, the agent's read while the tool waits for repair, which
+    sets ``assisted``)."""
+
+    id: str
+    kind: Literal["tool", "task"]
+    tool: str
+    state: Literal["queued", "waiting_approval", "waiting_repair", "starting", "running", "done", "failed", "skipped"]
+    jobId: Optional[str]
+    jobs: List[str]
+    output: Any
+    error: str
+    assisted: bool
+    stoppedBeforeFinal: Dict[str, Any]
+    attempts: int
+    startedAt: Optional[int]
+    endedAt: Optional[int]
+
+
+class ErrandRunWait(TypedDict, total=False):
+    """What a waiting run waits for: ``approval`` (the step, its tool, site and input) or ``repair`` (until when)."""
+
+    kind: Literal["approval", "repair"]
+    step: str
+    index: int
+    tool: str
+    site: str
+    input: Any
+    until: int
+    since: int
+
+
+class ErrandRun(TypedDict, total=False):
+    """A run of an errand. ``error`` is ``<code>: <message>`` (``declined``, ``write_unknown``, ``repair_timeout``,
+    ``template``...); ``unchanged``: a watch that found nothing new (the later steps were skipped)."""
+
+    id: str
+    errandId: str
+    errand: Optional[str]
+    version: int
+    state: ErrandRunState
+    source: str
+    dryRun: bool
+    input: Dict[str, Any]
+    output: Any
+    unchanged: bool
+    error: str
+    wait: ErrandRunWait
+    steps: List[ErrandRunStep]
+    costUsd: float
+    startedAt: int
+    updatedAt: int
+    endedAt: Optional[int]
+    appUrl: str

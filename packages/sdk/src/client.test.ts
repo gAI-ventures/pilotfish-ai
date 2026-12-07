@@ -142,6 +142,88 @@ describe("Pilotfish (hosted client)", () => {
     expect(["source", "mine", "limit"].map((k) => s.calls[0]!.url.searchParams.get(k))).toEqual(["sdk_ts", "1", "5"]);
   });
 
+  it("connectors: lists them and their tools, calls one with the API's body, and runs one to its end or to a question", async () => {
+    const view = (o: Record<string, unknown> = {}) => ({ id: "job_c", status: "queued", connector: "reddit", tool: "list_top_posts", version: 1, dryRun: false, ok: null, costUsd: 0, createdAt: 1, finishedAt: null, appUrl: "https://app/tasks/job_c", ...o });
+    const s = scripted([
+      () => json({ connectors: [{ id: "con_1", slug: "reddit", site: "reddit.com", tools: 5 }] }),
+      () => json({ connector: "reddit", tools: [{ name: "list_top_posts", effect: "read" }] }),
+      () => json({ id: "con_1", slug: "reddit", toolList: [] }),
+      () => json({ ...view(), answerUrl: "https://api/a/job_c?t=x" }, 202),
+      () => json(view({ status: "running" })),
+      () => json(view({ status: "done", ok: true, data: { posts: [] } })),
+    ]);
+    const c = s.client();
+    expect((await c.connectors.list()).map((x) => x.slug)).toEqual(["reddit"]);
+    expect((await c.connectors.tools("reddit"))[0]!.name).toBe("list_top_posts");
+    expect((await c.connectors.get("reddit")).toolList).toEqual([]);
+    const done = await c.connectors.run<{ posts: unknown[] }>("reddit", "list_top_posts", { community: "rentals" }, { dryRun: false, pollMs: 1 });
+    expect(done.ok).toBe(true);
+    expect(done.data?.posts).toEqual([]);
+    // The answer link given when it was made stays on what run returns.
+    expect(done.answerUrl).toBe("https://api/a/job_c?t=x");
+    expect(s.calls[3]!.method).toBe("POST");
+    expect(s.calls[3]!.url.pathname).toBe("/connectors/reddit/tools/list_top_posts/calls");
+    expect(s.calls[3]!.body).toEqual({ dryRun: false, input: { community: "rentals" } });
+    expect(s.calls[4]!.url.pathname).toBe("/connectors/calls/job_c");
+    // A sign-in it waits on comes back; returnOnQuestion: false keeps waiting; a time limit throws and leaves the call.
+    const q = scripted([() => json(view(), 202), () => json(view({ status: "needs_input", question: { id: "q1", kind: "login", message: "Sign in to Reddit" } }))]);
+    expect((await q.client().connectors.run("reddit", "create_post", { community: "x", title: "y" }, { pollMs: 1 })).question?.id).toBe("q1");
+    const slow = scripted([() => json(view(), 202)]);
+    expect(await slow.client().connectors.run("reddit", "list_top_posts", {}, { timeoutMs: 0 }).catch((e: unknown) => e)).toBeInstanceOf(WaitTimeoutError);
+    const one = scripted([() => json(view({ status: "failed", ok: false, cause: "access", code: "signed_out", message: "not signed in" }))]);
+    expect(await one.client().connectors.getCall("job_c")).toMatchObject({ ok: false, cause: "access" });
+  });
+
+  it("errands: made, changed and run with the API's bodies; a run waits on a yes or ends; schedules", async () => {
+    const run = (o: Record<string, unknown> = {}) => ({ id: "erun_1", errandId: "err_1", errand: "Top note", version: 1, state: "running", source: "sdk_ts", dryRun: false, input: {}, steps: [], costUsd: 0, startedAt: 1, updatedAt: 1, endedAt: null, appUrl: "https://app/errands/err_1?run=erun_1", ...o });
+    const errand = { id: "err_1", name: "Top note", description: "", version: 1, steps: [], tools: [], inputs: {}, webhookUrl: null, runs: 0, lastRunAt: null, schedule: null, project: "personal", createdAt: 1, updatedAt: 1, url: "u", appUrl: "a" };
+    const spec = { steps: [{ id: "top", tool: "reddit/list_top_posts", input: { community: "{{input.c}}" } }], inputs: { type: "object", properties: { c: { type: "string" } } } };
+    const s = scripted([
+      () => json(errand, 201),
+      () => json({ ...errand, version: 2 }),
+      () => json({ errands: [errand] }),
+      () => json(run(), 202),
+      () => json(run()),
+      () => json(run({ state: "done", output: { posts: [] }, endedAt: 2 })),
+      () => json({ runs: [run({ state: "done" })], nextBefore: 1 }),
+    ]);
+    const c = s.client();
+    expect((await c.errands.create({ name: "Top note", spec })).id).toBe("err_1");
+    expect(s.calls[0]!.body).toEqual({ name: "Top note", spec });
+    expect((await c.errands.update("err_1", { webhookUrl: null })).version).toBe(2);
+    expect([s.calls[1]!.method, s.calls[1]!.url.pathname, s.calls[1]!.body]).toEqual(["PUT", "/errands/err_1", { webhookUrl: null }]);
+    expect((await c.errands.list()).map((e) => e.id)).toEqual(["err_1"]);
+    const done = await c.errands.run<{ posts: unknown[] }>("err_1", { c: "rentals" }, { dryRun: true, pollMs: 1 });
+    expect(done.state).toBe("done");
+    expect(done.output?.posts).toEqual([]);
+    expect([s.calls[3]!.method, s.calls[3]!.url.pathname, s.calls[3]!.body]).toEqual(["POST", "/errands/err_1/runs", { dryRun: true, input: { c: "rentals" } }]);
+    expect(s.calls[4]!.url.pathname).toBe("/errands/runs/erun_1");
+    const page = await c.errands.runs("err_1", { limit: 1 });
+    expect([page.nextBefore, s.calls[6]!.url.searchParams.get("limit")]).toEqual([1, "1"]);
+
+    // A run that waits on a yes comes back with what it waits for; approve answers it; a time limit throws.
+    const wait = { kind: "approval", step: "post", index: 1, tool: "reddit/create_post", site: "reddit.com", input: { title: "Hi" }, since: 1 };
+    const w = scripted([() => json(run(), 202), () => json(run({ state: "waiting", wait })), () => json(run({ state: "done" }))]);
+    const waiting = await w.client().errands.run("err_1", {}, { pollMs: 1 });
+    expect(waiting.wait).toEqual(wait);
+    expect((await w.client().errands.approve("erun_1", "post")).state).toBe("done");
+    expect([w.calls[2]!.url.pathname, w.calls[2]!.body]).toEqual(["/errands/runs/erun_1/approve", { step: "post" }]);
+    const slow = scripted([() => json(run(), 202)]);
+    expect(await slow.client().errands.run("err_1", {}, { timeoutMs: 0 }).catch((e: unknown) => e)).toBeInstanceOf(WaitTimeoutError);
+
+    // Schedules: set with its input; refused while not ready (409 with what to settle).
+    const rule = { repeat: "daily" as const, time: "09:00", tz: "Asia/Kolkata" };
+    const sc = scripted([
+      () => json({ rule, describe: "Daily at 09:00", paused: false, nextRunAt: 5, lastRunAt: null, lastStatus: null, lastRunId: null, lastError: null, input: { c: "rentals" }, warnings: [] }, 201),
+      () => json({ error: "settle these first", code: "not_ready", blockers: [{ kind: "sign_in", site: "reddit.com", text: "Sign in" }] }, 409),
+    ]);
+    expect((await sc.client().errands.setSchedule("err_1", { rule, input: { c: "rentals" } })).describe).toBe("Daily at 09:00");
+    expect([sc.calls[0]!.method, sc.calls[0]!.url.pathname, sc.calls[0]!.body]).toEqual(["PUT", "/errands/err_1/schedule", { rule, input: { c: "rentals" } }]);
+    const refused = await sc.client().errands.setSchedule("err_1", { rule }).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(ConflictError);
+    expect((refused as ConflictError).code).toBe("not_ready");
+  });
+
   it("downloads a file with its name and type", async () => {
     const s = scripted([() => new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="r_sum_.pdf"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf` } })]);
     const f = await s.client().tasks.downloadFile("job_1", "file_1");

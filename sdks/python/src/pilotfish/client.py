@@ -20,6 +20,13 @@ from ._core import CONTINUE_TEXT, DEFAULT_BASE_URL, DownloadedFile, Page, enc
 from .errors import ConnectionError, WaitTimeoutError
 from .types import (
     Batch,
+    Connector,
+    ConnectorCall,
+    ConnectorDetail,
+    ConnectorTool,
+    Errand,
+    ErrandRun,
+    ErrandSchedule,
     Frame,
     Identity,
     IdentityLogin,
@@ -41,12 +48,16 @@ __all__ = [
     "SavedTasks",
     "Schedules",
     "UsageApi",
+    "Connectors",
+    "Errands",
     "AsyncTasks",
     "AsyncBatches",
     "AsyncIdentities",
     "AsyncSavedTasks",
     "AsyncSchedules",
     "AsyncUsageApi",
+    "AsyncConnectors",
+    "AsyncErrands",
     "Page",
     "DownloadedFile",
     "DEFAULT_BASE_URL",
@@ -57,6 +68,19 @@ TaskInput = Union[str, Mapping[str, Any]]
 BatchInput = Union[Sequence[Union[str, Mapping[str, Any]]], Mapping[str, Any]]
 AnswerInput = Union[str, Mapping[str, Any]]
 Query = Mapping[str, Union[str, int, float, bool, None]]
+
+def _run_returns(cur: Any, return_on_question: bool) -> bool:
+    """An errand run to hand back: ended, or waiting on a repair or (unless told not to) on a person's yes."""
+    state = cur.get("state")
+    if state not in ("running", "waiting"):
+        return True
+    return state == "waiting" and (return_on_question or (cur.get("wait") or {}).get("kind") == "repair")
+
+
+def _with_answer(cur: Any, first: Any) -> Any:
+    """A call as read now, keeping the answer link given when it was made."""
+    return {**cur, "answerUrl": first["answerUrl"]} if first.get("answerUrl") and not cur.get("answerUrl") else cur
+
 
 # Looked up at call time, so tests can make waiting instant.
 _sleep = time.sleep
@@ -105,6 +129,8 @@ class Pilotfish:
         self.saved_tasks = SavedTasks(self)
         self.schedules = Schedules(self)
         self.usage = UsageApi(self)
+        self.connectors = Connectors(self)
+        self.errands = Errands(self)
 
     def request(self, method: str, path: str, body: Any = None, query: Optional[Query] = None) -> Any:
         """One API call: JSON in and out, typed errors, retries on 429 (after its ``retryAfterS``) and, for reads, on
@@ -426,6 +452,126 @@ class Schedules:
         self._c.request("DELETE", f"/schedules/{enc(saved_task_id)}")
 
 
+class Connectors:
+    """Connectors: a site as typed tools (pilotfish's own, and your project's). A call runs the tool's fixed steps in a
+    cloud browser (signed in as your account where it needs one) and returns typed data; it is a task, billed like one."""
+
+    def __init__(self, client: Pilotfish) -> None:
+        self._c = client
+
+    def list(self) -> List[Connector]:
+        """Every connector you can use, with its health and its MCP and REST addresses."""
+        return self._c.request("GET", "/connectors")["connectors"]
+
+    def get(self, ref: str) -> ConnectorDetail:
+        """One connector (its slug or id) with its tools."""
+        return self._c.request("GET", f"/connectors/{enc(ref)}")
+
+    def tools(self, ref: str) -> List[ConnectorTool]:
+        """A connector's tools, each with its input and output schemas."""
+        return self._c.request("GET", f"/connectors/{enc(ref)}/tools")["tools"]
+
+    def call(self, ref: str, tool: str, input: Optional[Mapping[str, Any]] = None, **fields: Any) -> ConnectorCall:
+        """Start a call: ``dryRun``, ``login``, ``identity``, ``wait`` (seconds the request waits for the result, 0-300),
+        ``webhookUrl``. ``ok`` is None while it runs."""
+        return self._c.request("POST", f"/connectors/{enc(ref)}/tools/{enc(tool)}/calls", {**_core.body(None, fields), "input": dict(input or {})})
+
+    def get_call(self, id: str) -> ConnectorCall:
+        """A call by its id."""
+        return self._c.request("GET", f"/connectors/calls/{enc(id)}")
+
+    def run(self, ref: str, tool: str, input: Optional[Mapping[str, Any]] = None, *, timeout: Optional[float] = 600.0, poll_interval: float = 2.0, return_on_question: bool = True, **fields: Any) -> ConnectorCall:
+        """Call a tool and wait for it to end (or, unless ``return_on_question=False``, to wait on you: a sign-in). Check
+        ``ok``, then ``data``. Raises WaitTimeoutError after ``timeout`` seconds (default 10 min); the call carries on."""
+        first = self.call(ref, tool, input, **fields)
+        until = _deadline(timeout)
+        cur = first
+        while True:
+            if cur.get("ok") is not None or (return_on_question and cur.get("status") == "needs_input"):
+                return _with_answer(cur, first)
+            if _past(until):
+                raise WaitTimeoutError(f"Call {first['id']} is still {cur.get('status')}: it carries on; read it again with get_call.")
+            _sleep(poll_interval)
+            cur = self.get_call(first["id"])
+
+
+class Errands:
+    """Errands: saved workflows of connector tool calls and agent tasks, run on demand or on a schedule. Each step is a
+    task, billed like one. A run under way keeps the version it started on."""
+
+    def __init__(self, client: Pilotfish) -> None:
+        self._c = client
+
+    def list(self) -> List[Errand]:
+        return self._c.request("GET", "/errands")["errands"]
+
+    def get(self, id: str) -> Errand:
+        return self._c.request("GET", f"/errands/{enc(id)}")
+
+    def create(self, errand: Optional[Mapping[str, Any]] = None, **fields: Any) -> Errand:
+        """Make one: ``name``, ``spec`` (``inputs``, ``steps``, ``output``), ``description``, ``webhookUrl``. A refused
+        spec raises BadRequestError ``invalid_spec`` with every problem in ``fields``."""
+        return self._c.request("POST", "/errands", _core.body(errand, fields))
+
+    def update(self, id: str, changes: Optional[Mapping[str, Any]] = None, **fields: Any) -> Errand:
+        """A new ``spec`` is a new version; ``webhookUrl=None`` removes it."""
+        return self._c.request("PUT", f"/errands/{enc(id)}", _core.body(changes, fields))
+
+    def delete(self, id: str) -> None:
+        """Its schedule goes too; its runs stay readable."""
+        self._c.request("DELETE", f"/errands/{enc(id)}")
+
+    def start(self, id: str, input: Optional[Mapping[str, Any]] = None, **fields: Any) -> ErrandRun:
+        """Start a run: ``dryRun``, ``wait`` (seconds, up to 300, the request waits for it to end or to wait on a
+        person), ``webhookUrl``."""
+        return self._c.request("POST", f"/errands/{enc(id)}/runs", {**_core.body(None, fields), "input": dict(input or {})})
+
+    def get_run(self, run_id: str) -> ErrandRun:
+        return self._c.request("GET", f"/errands/runs/{enc(run_id)}")
+
+    def runs(self, id: str, *, limit: Optional[int] = None, before: Optional[int] = None) -> Dict[str, Any]:
+        """Its runs, newest first (``runs``); pass ``nextBefore`` back as ``before`` for the page after."""
+        return self._c.request("GET", f"/errands/{enc(id)}/runs", query={"limit": limit, "before": before})
+
+    def run(self, id: str, input: Optional[Mapping[str, Any]] = None, *, timeout: Optional[float] = 600.0, poll_interval: float = 2.0, return_on_question: bool = True, **fields: Any) -> ErrandRun:
+        """Run an errand and wait for it to end (or, unless ``return_on_question=False``, to wait on a person's yes).
+        Check ``state``, then ``output``. Raises WaitTimeoutError after ``timeout`` seconds (default 10 min); the run
+        carries on."""
+        first = self.start(id, input, **fields)
+        until = _deadline(timeout)
+        cur = first
+        while True:
+            if _run_returns(cur, return_on_question):
+                return cur
+            if _past(until):
+                raise WaitTimeoutError(f"Run {first['id']} is still {cur.get('state')}: it carries on; read it again with get_run.")
+            _sleep(poll_interval)
+            cur = self.get_run(first["id"])
+
+    def approve(self, run_id: str, step: Optional[str] = None) -> ErrandRun:
+        """Say yes to the step a run waits on (``step``: a check that it is still that one). Only with the person's say-so."""
+        return self._c.request("POST", f"/errands/runs/{enc(run_id)}/approve", {"step": step} if step else {})
+
+    def decline(self, run_id: str, step: Optional[str] = None) -> ErrandRun:
+        """Say no: the run stops before that step."""
+        return self._c.request("POST", f"/errands/runs/{enc(run_id)}/decline", {"step": step} if step else {})
+
+    def cancel(self, run_id: str) -> ErrandRun:
+        return self._c.request("POST", f"/errands/runs/{enc(run_id)}/cancel", {})
+
+    def get_schedule(self, id: str) -> ErrandSchedule:
+        """Its schedule; NotFoundError when it has none."""
+        return self._c.request("GET", f"/errands/{enc(id)}/schedule")
+
+    def set_schedule(self, id: str, schedule: Optional[Mapping[str, Any]] = None, **fields: Any) -> ErrandSchedule:
+        """Set or change its schedule: ``rule``, ``paused``, ``input`` (each run's). Refused (ConflictError
+        ``not_ready``, with ``blockers``) while a run with nobody there could not go through."""
+        return self._c.request("PUT", f"/errands/{enc(id)}/schedule", _core.body(schedule, fields))
+
+    def delete_schedule(self, id: str) -> None:
+        self._c.request("DELETE", f"/errands/{enc(id)}/schedule")
+
+
 class UsageApi:
     """Spending: yours (a key: its own), by kind, day, model and task, and what is left of an allowance."""
 
@@ -463,6 +609,8 @@ class AsyncPilotfish:
         self.saved_tasks = AsyncSavedTasks(self)
         self.schedules = AsyncSchedules(self)
         self.usage = AsyncUsageApi(self)
+        self.connectors = AsyncConnectors(self)
+        self.errands = AsyncErrands(self)
 
     async def request(self, method: str, path: str, body: Any = None, query: Optional[Query] = None) -> Any:
         """One API call (see ``Pilotfish.request``)."""
@@ -724,6 +872,101 @@ class AsyncSchedules:
 
     async def delete(self, saved_task_id: str) -> None:
         await self._c.request("DELETE", f"/schedules/{enc(saved_task_id)}")
+
+
+class AsyncConnectors:
+    """Connectors, awaited (see ``Connectors``)."""
+
+    def __init__(self, client: AsyncPilotfish) -> None:
+        self._c = client
+
+    async def list(self) -> List[Connector]:
+        return (await self._c.request("GET", "/connectors"))["connectors"]
+
+    async def get(self, ref: str) -> ConnectorDetail:
+        return await self._c.request("GET", f"/connectors/{enc(ref)}")
+
+    async def tools(self, ref: str) -> List[ConnectorTool]:
+        return (await self._c.request("GET", f"/connectors/{enc(ref)}/tools"))["tools"]
+
+    async def call(self, ref: str, tool: str, input: Optional[Mapping[str, Any]] = None, **fields: Any) -> ConnectorCall:
+        return await self._c.request("POST", f"/connectors/{enc(ref)}/tools/{enc(tool)}/calls", {**_core.body(None, fields), "input": dict(input or {})})
+
+    async def get_call(self, id: str) -> ConnectorCall:
+        return await self._c.request("GET", f"/connectors/calls/{enc(id)}")
+
+    async def run(self, ref: str, tool: str, input: Optional[Mapping[str, Any]] = None, *, timeout: Optional[float] = 600.0, poll_interval: float = 2.0, return_on_question: bool = True, **fields: Any) -> ConnectorCall:
+        first = await self.call(ref, tool, input, **fields)
+        until = _deadline(timeout)
+        cur = first
+        while True:
+            if cur.get("ok") is not None or (return_on_question and cur.get("status") == "needs_input"):
+                return _with_answer(cur, first)
+            if _past(until):
+                raise WaitTimeoutError(f"Call {first['id']} is still {cur.get('status')}: it carries on; read it again with get_call.")
+            await _asleep(poll_interval)
+            cur = await self.get_call(first["id"])
+
+
+class AsyncErrands:
+    """Errands, awaited (see ``Errands``)."""
+
+    def __init__(self, client: AsyncPilotfish) -> None:
+        self._c = client
+
+    async def list(self) -> List[Errand]:
+        return (await self._c.request("GET", "/errands"))["errands"]
+
+    async def get(self, id: str) -> Errand:
+        return await self._c.request("GET", f"/errands/{enc(id)}")
+
+    async def create(self, errand: Optional[Mapping[str, Any]] = None, **fields: Any) -> Errand:
+        return await self._c.request("POST", "/errands", _core.body(errand, fields))
+
+    async def update(self, id: str, changes: Optional[Mapping[str, Any]] = None, **fields: Any) -> Errand:
+        return await self._c.request("PUT", f"/errands/{enc(id)}", _core.body(changes, fields))
+
+    async def delete(self, id: str) -> None:
+        await self._c.request("DELETE", f"/errands/{enc(id)}")
+
+    async def start(self, id: str, input: Optional[Mapping[str, Any]] = None, **fields: Any) -> ErrandRun:
+        return await self._c.request("POST", f"/errands/{enc(id)}/runs", {**_core.body(None, fields), "input": dict(input or {})})
+
+    async def get_run(self, run_id: str) -> ErrandRun:
+        return await self._c.request("GET", f"/errands/runs/{enc(run_id)}")
+
+    async def runs(self, id: str, *, limit: Optional[int] = None, before: Optional[int] = None) -> Dict[str, Any]:
+        return await self._c.request("GET", f"/errands/{enc(id)}/runs", query={"limit": limit, "before": before})
+
+    async def run(self, id: str, input: Optional[Mapping[str, Any]] = None, *, timeout: Optional[float] = 600.0, poll_interval: float = 2.0, return_on_question: bool = True, **fields: Any) -> ErrandRun:
+        first = await self.start(id, input, **fields)
+        until = _deadline(timeout)
+        cur = first
+        while True:
+            if _run_returns(cur, return_on_question):
+                return cur
+            if _past(until):
+                raise WaitTimeoutError(f"Run {first['id']} is still {cur.get('state')}: it carries on; read it again with get_run.")
+            await _asleep(poll_interval)
+            cur = await self.get_run(first["id"])
+
+    async def approve(self, run_id: str, step: Optional[str] = None) -> ErrandRun:
+        return await self._c.request("POST", f"/errands/runs/{enc(run_id)}/approve", {"step": step} if step else {})
+
+    async def decline(self, run_id: str, step: Optional[str] = None) -> ErrandRun:
+        return await self._c.request("POST", f"/errands/runs/{enc(run_id)}/decline", {"step": step} if step else {})
+
+    async def cancel(self, run_id: str) -> ErrandRun:
+        return await self._c.request("POST", f"/errands/runs/{enc(run_id)}/cancel", {})
+
+    async def get_schedule(self, id: str) -> ErrandSchedule:
+        return await self._c.request("GET", f"/errands/{enc(id)}/schedule")
+
+    async def set_schedule(self, id: str, schedule: Optional[Mapping[str, Any]] = None, **fields: Any) -> ErrandSchedule:
+        return await self._c.request("PUT", f"/errands/{enc(id)}/schedule", _core.body(schedule, fields))
+
+    async def delete_schedule(self, id: str) -> None:
+        await self._c.request("DELETE", f"/errands/{enc(id)}/schedule")
 
 
 class AsyncUsageApi:

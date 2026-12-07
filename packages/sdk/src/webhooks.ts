@@ -6,9 +6,15 @@ import { PilotfishError } from "./errors.js";
 
 /** What a delivery's body holds. */
 export interface WebhookEvent {
-  type: "job.needs_input" | "job.finished" | "job.question_withdrawn" | "identity.login_saved" | "batch.finished" | (string & {});
+  /**
+   * `errand.run.waiting` / `errand.run.finished`: an errand run waits on a person or a repair, or ended (`data` is the
+   * run). `connector.tool.status`: a tool your errands use changed health (`data.tool`, `from`, `to`, `errands`).
+   */
+  type: "job.needs_input" | "job.finished" | "job.question_withdrawn" | "identity.login_saved" | "batch.finished" | "errand.run.waiting" | "errand.run.finished" | "connector.tool.status" | (string & {});
   jobId?: string;
   batchId?: string;
+  errandId?: string;
+  runId?: string;
   at: number;
   data: Record<string, unknown>;
 }

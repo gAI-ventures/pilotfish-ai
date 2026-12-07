@@ -80,8 +80,9 @@ session and the site). Sign-ins, codes and final steps the person hasn't approve
 How hard a task thinks and checks: `reasoning: "low"` (cheapest and quickest: one cheap check at the end),
 `"medium"`, `"high"` (the default: a cheap check first and a stronger one when in doubt, the plan revised when an
 answer is rejected or the run stalls, a stronger model for a few steps on a stall) or `"extra"` (a stronger model does
-the task, every milestone is checked, a second judge settles disagreements). A follow-up keeps the session's unless it
-sets its own; with a picked `model`, that model does every step.
+the task, every milestone is checked, a second judge settles disagreements). Under Auto, Claude Opus plans at every
+level but `"low"`. A follow-up keeps the session's unless it sets its own; with a picked `model`, that model does every
+step.
 
 ```ts
 await pf.tasks.run({ task: "Compare the three cheapest 65-inch TVs on example.com", reasoning: "extra" });
@@ -144,6 +145,39 @@ const usage = await pf.usage.get({ days: 30 });
 
 Saved tasks and schedules live in your Personal project (a person's own key); an org key's shared project answers
 `409 shared_project`.
+
+### Connectors and errands
+
+A connector is a site's typed tools: each runs fixed browser steps as your account on the site, with no model, and
+returns typed data (pilotfish's own for Reddit and LinkedIn; your own from the app's Builder). An errand chains tools
+and tasks, one step's output feeding the next, on demand or on a schedule.
+
+```ts
+const call = await pf.connectors.run("reddit", "list_top_posts", { community: "programming", window: "week", limit: 5 });
+if (call.ok) console.log(call.data);
+else console.log(call.cause, call.message);
+
+const errand = await pf.errands.create({
+  name: "Share the week's top post",
+  spec: {
+    inputs: { type: "object", properties: { community: { type: "string" } }, required: ["community"] },
+    steps: [
+      { id: "top", tool: "reddit/list_top_posts", input: { community: "{{input.community}}", window: "week", limit: 1 } },
+      { id: "share", tool: "linkedin/create_post", input: { text: "This week's top post: {{steps.top.output.posts.0.url}}" }, approval: "ask" },
+    ],
+  },
+});
+const run = await pf.errands.run(errand.id, { community: "programming" });
+if (run.state === "waiting") await pf.errands.approve(run.id, run.wait?.step); // only with the person's say-so
+await pf.errands.setSchedule(errand.id, { rule: { repeat: "weekly", days: [1], time: "09:00", tz: "Asia/Kolkata" }, input: { community: "programming" } });
+```
+
+`connectors`: `list`, `get`, `tools`, `call` (at once, or after `wait` seconds), `getCall` and `run` (waits for the
+end). `dryRun: true` does every step of a write up to its final one and stops. `errands`: `list`, `get`, `create`,
+`update`, `delete`, `start`, `getRun`, `runs`, `run`, `approve`, `decline`, `cancel`, `getSchedule`, `setSchedule`
+and `deleteSchedule`. A call and each errand step are tasks, billed like one. A write step needs `approval`: `ask`
+(each run waits for a yes) or `pre_approved`. A schedule is refused (`409 not_ready`, with `blockers`) while a run
+with nobody there could not finish.
 
 ### Errors and retries
 

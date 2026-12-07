@@ -6,6 +6,15 @@ import type {
   Answer,
   Batch,
   BatchRequest,
+  Connector,
+  ConnectorCall,
+  ConnectorCallOptions,
+  ConnectorDetail,
+  ConnectorTool,
+  Errand,
+  ErrandRun,
+  ErrandSchedule,
+  ErrandSpec,
   CredentialCreate,
   FollowUpRequest,
   Identity,
@@ -77,6 +86,8 @@ export class Pilotfish {
   readonly savedTasks: SavedTasks;
   readonly schedules: Schedules;
   readonly usage: UsageApi;
+  readonly connectors: Connectors;
+  readonly errands: Errands;
 
   constructor(o: ClientOptions = {}) {
     const key = o.apiKey ?? env("PILOTFISH_API_KEY");
@@ -92,6 +103,8 @@ export class Pilotfish {
     this.savedTasks = new SavedTasks(this);
     this.schedules = new Schedules(this);
     this.usage = new UsageApi(this);
+    this.connectors = new Connectors(this);
+    this.errands = new Errands(this);
   }
 
   /** One API call: JSON in and out, typed errors, retries on 429 (after its `retryAfterS`) and, for reads, on 5xx and network failures. */
@@ -436,6 +449,126 @@ export class Schedules {
   }
   async delete(savedTaskId: string): Promise<void> {
     await this.c.request("DELETE", `/schedules/${enc(savedTaskId)}`);
+  }
+}
+
+/**
+ * Connectors: a site as typed tools (pilotfish's own, and your project's). A call runs the tool's fixed steps in a cloud
+ * browser (signed in as your account where it needs one) and returns typed data; it is a task, billed like one.
+ */
+export class Connectors {
+  constructor(private readonly c: Pilotfish) {}
+  /** Every connector you can use, with its health and its MCP and REST addresses. */
+  async list(): Promise<Connector[]> {
+    return (await this.c.request<{ connectors: Connector[] }>("GET", "/connectors")).connectors;
+  }
+  /** One connector (its slug or id) with its tools. */
+  get(ref: string): Promise<ConnectorDetail> {
+    return this.c.request("GET", `/connectors/${enc(ref)}`);
+  }
+  /** A connector's tools, each with its input and output schemas. */
+  async tools(ref: string): Promise<ConnectorTool[]> {
+    return (await this.c.request<{ tools: ConnectorTool[] }>("GET", `/connectors/${enc(ref)}/tools`)).tools;
+  }
+  /** Start a call; with `wait` (seconds) the request waits for its result. `ok` is null while it runs. */
+  call<T = Record<string, unknown>>(ref: string, tool: string, o: ConnectorCallOptions = {}): Promise<ConnectorCall<T>> {
+    return this.c.request("POST", `/connectors/${enc(ref)}/tools/${enc(tool)}/calls`, { body: o });
+  }
+  /** A call by its id. */
+  getCall<T = Record<string, unknown>>(id: string): Promise<ConnectorCall<T>> {
+    return this.c.request("GET", `/connectors/calls/${enc(id)}`);
+  }
+  /**
+   * Call a tool and wait for it to end (or, with `returnOnQuestion`, the default, to wait on you: a sign-in). Check
+   * `ok`, then `data`. Throws WaitTimeoutError after `timeoutMs` (default 10 min); the call carries on.
+   */
+  async run<T = Record<string, unknown>>(ref: string, tool: string, input: Record<string, unknown> = {}, o: Omit<ConnectorCallOptions, "input" | "wait"> & WaitOptions = {}): Promise<ConnectorCall<T>> {
+    const { timeoutMs, pollMs, returnOnQuestion, signal, ...call } = o;
+    const first = await this.call<T>(ref, tool, { ...call, input });
+    const until = Date.now() + (timeoutMs ?? 10 * 60_000);
+    for (let cur = first; ; cur = { ...(await this.getCall<T>(first.id)), ...(first.answerUrl ? { answerUrl: first.answerUrl } : {}) }) {
+      if (cur.ok !== null) return cur;
+      if (returnOnQuestion !== false && cur.status === "needs_input") return cur;
+      if (Date.now() >= until) throw new WaitTimeoutError(`Call ${first.id} is still ${cur.status}: it carries on; read it again with getCall.`);
+      await sleep(pollMs ?? 2_000, signal);
+    }
+  }
+}
+
+/**
+ * Errands: saved workflows of connector tool calls and agent tasks, run on demand or on a schedule. Each step is a task,
+ * billed like one. A run under way keeps the version it started on.
+ */
+export class Errands {
+  constructor(private readonly c: Pilotfish) {}
+  async list(): Promise<Errand[]> {
+    return (await this.c.request<{ errands: Errand[] }>("GET", "/errands")).errands;
+  }
+  get(id: string): Promise<Errand> {
+    return this.c.request("GET", `/errands/${enc(id)}`);
+  }
+  /** A refused spec throws PilotfishError 400 `invalid_spec` with every problem in `fields`. */
+  create(o: { name: string; description?: string; spec: ErrandSpec; webhookUrl?: string }): Promise<Errand> {
+    return this.c.request("POST", "/errands", { body: o });
+  }
+  /** A new spec is a new version; `webhookUrl: null` removes it. */
+  update(id: string, o: { name?: string; description?: string; spec?: ErrandSpec; webhookUrl?: string | null }): Promise<Errand> {
+    return this.c.request("PUT", `/errands/${enc(id)}`, { body: o });
+  }
+  /** Its schedule goes too; its runs stay readable. */
+  async delete(id: string): Promise<void> {
+    await this.c.request("DELETE", `/errands/${enc(id)}`);
+  }
+  /** Start a run; with `wait` (seconds, up to 300) the request waits for it to end or to wait on a person. */
+  start<T = unknown>(id: string, o: { input?: Record<string, unknown>; dryRun?: boolean; wait?: number; webhookUrl?: string } = {}): Promise<ErrandRun<T>> {
+    return this.c.request("POST", `/errands/${enc(id)}/runs`, { body: o });
+  }
+  getRun<T = unknown>(runId: string): Promise<ErrandRun<T>> {
+    return this.c.request("GET", `/errands/runs/${enc(runId)}`);
+  }
+  /** Its runs, newest first; pass `nextBefore` back as `before` for the page after. */
+  runs(id: string, o: { limit?: number; before?: number } = {}): Promise<{ runs: ErrandRun[]; nextBefore?: number }> {
+    return this.c.request("GET", `/errands/${enc(id)}/runs`, { query: o });
+  }
+  /**
+   * Run an errand and wait for it to end (or, with `returnOnQuestion`, the default, to wait on a person's yes). Check
+   * `state`, then `output`. Throws WaitTimeoutError after `timeoutMs` (default 10 min); the run carries on.
+   */
+  async run<T = unknown>(id: string, input: Record<string, unknown> = {}, o: { dryRun?: boolean; webhookUrl?: string } & WaitOptions = {}): Promise<ErrandRun<T>> {
+    const { timeoutMs, pollMs, returnOnQuestion, signal, ...rest } = o;
+    const first = await this.start<T>(id, { ...rest, input });
+    const until = Date.now() + (timeoutMs ?? 10 * 60_000);
+    for (let cur = first; ; cur = await this.getRun<T>(first.id)) {
+      if (cur.state !== "running" && cur.state !== "waiting") return cur;
+      if (cur.state === "waiting" && (returnOnQuestion !== false || cur.wait?.kind === "repair")) return cur;
+      if (Date.now() >= until) throw new WaitTimeoutError(`Run ${first.id} is still ${cur.state}: it carries on; read it again with getRun.`);
+      await sleep(pollMs ?? 2_000, signal);
+    }
+  }
+  /** Say yes to the step a run waits on (`step`: a check that it is still that one). Only with the person's say-so. */
+  approve<T = unknown>(runId: string, step?: string): Promise<ErrandRun<T>> {
+    return this.c.request("POST", `/errands/runs/${enc(runId)}/approve`, { body: step ? { step } : {} });
+  }
+  /** Say no: the run stops before that step. */
+  decline<T = unknown>(runId: string, step?: string): Promise<ErrandRun<T>> {
+    return this.c.request("POST", `/errands/runs/${enc(runId)}/decline`, { body: step ? { step } : {} });
+  }
+  cancel<T = unknown>(runId: string): Promise<ErrandRun<T>> {
+    return this.c.request("POST", `/errands/runs/${enc(runId)}/cancel`, { body: {} });
+  }
+  /** Its schedule; a PilotfishError 404 when it has none. */
+  getSchedule(id: string): Promise<ErrandSchedule> {
+    return this.c.request("GET", `/errands/${enc(id)}/schedule`);
+  }
+  /**
+   * Set or change its schedule. Refused (PilotfishError 409 `not_ready`, with `blockers`) while a run with nobody there
+   * could not go through: a signed-in step's site with no session or saved login, no credits.
+   */
+  setSchedule(id: string, o: { rule: ScheduleRule; paused?: boolean; input?: Record<string, unknown> }): Promise<ErrandSchedule> {
+    return this.c.request("PUT", `/errands/${enc(id)}/schedule`, { body: o });
+  }
+  async deleteSchedule(id: string): Promise<void> {
+    await this.c.request("DELETE", `/errands/${enc(id)}/schedule`);
   }
 }
 

@@ -21,7 +21,7 @@ export interface TaskRequest {
   task: string;
   /** Open this page first. */
   startUrl?: string;
-  /** `auto` (the default: Claude Haiku does the task, Sonnet checks it), or one model for every step: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-5-mini` or `gpt-5-nano`. */
+  /** `auto` (the default: Claude Opus plans, Haiku does the task, Sonnet checks it), or one model for every step: `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-sol`, `gpt-5-mini` or `gpt-5-nano`. */
   model?: string;
   /** Browser actions across the whole run (1-200). */
   maxSteps?: number;
@@ -79,9 +79,11 @@ export interface TaskRequest {
 export type TaskStatus = "queued" | "running" | "needs_input" | "done" | "failed" | "cancelled";
 /**
  * How a task was started: the web app, the REST API, this SDK (`sdk_ts`) or the Python one (`sdk_python`), the managed
- * MCP, a schedule or a batch; `unknown` for a task from before pilotfish recorded it (11 Nov 2026).
+ * MCP, a schedule, a batch, a connector's tool call (`connector`), an errand (`errand`), pilotfish's own check of a
+ * connector (`maintainer`) or a Builder session's rehearsal (`builder`); `unknown` for a task from before pilotfish
+ * recorded it (11 Nov 2026). A list leaves out `maintainer` and `builder` unless it asks for that source.
  */
-export type TaskSource = "app" | "api" | "sdk_ts" | "sdk_python" | "mcp" | "schedule" | "batch" | "unknown";
+export type TaskSource = "app" | "api" | "sdk_ts" | "sdk_python" | "mcp" | "schedule" | "batch" | "connector" | "errand" | "maintainer" | "builder" | "unknown";
 
 /**
  * The ways a sign-in page can offer, as `Question.signIn.ways` lists them (the API's own list, kept equal to it by the
@@ -499,3 +501,219 @@ export interface Schedule {
 
 /** GET /me/usage: spending by kind, day, model and task, and what is left of an allowance. */
 export type Usage = Record<string, unknown>;
+
+/**
+ * A tool's health: `unchecked` (never checked yet), `healthy` (its last check passed), `needs_repair` (the site changed
+ * or the output was wrong), `repairing`, `broken` (a repair failed), `blocked` (the site refused access: a bot check,
+ * signed out; not the tool's fault). A connector's is its worst tool's, `empty` with no tools.
+ */
+export type ToolHealth = "unchecked" | "healthy" | "needs_repair" | "repairing" | "broken" | "blocked";
+
+/** A connector: a site as typed tools (pilotfish's own `catalog`, or your project's `workspace`). */
+export interface Connector {
+  id: string;
+  slug: string;
+  site: string;
+  name: string;
+  description: string;
+  kind: "catalog" | "workspace";
+  health: ToolHealth | "empty";
+  /** Whether any of its tools can run signed in as your account on the site. */
+  signIn: "supported" | "none";
+  /** How many tools it has. */
+  tools: number;
+  editable: boolean;
+  /** Whether pilotfish's maintainer checks its tools daily (always for pilotfish's own; a project's own can turn it off). */
+  checks: boolean;
+  /** Its own MCP server's address (add it to an MCP client) and its tools' REST address. */
+  mcp: string;
+  rest: string;
+  createdAt: number;
+  updatedAt: number;
+  [key: string]: unknown;
+}
+
+/** One tool: what it takes and returns (JSON Schema), whether it changes anything, and its health. */
+export interface ConnectorTool {
+  name: string;
+  title?: string;
+  description?: string;
+  /** `write`: it changes something on the site when called (a post); `dryRun` stops before the final step. */
+  effect?: "read" | "write";
+  /** `required`: it runs signed in as your account on the site (a saved login, or a sign-in it asks you for). */
+  signIn?: "none" | "required";
+  input?: Record<string, unknown>;
+  output?: Record<string, unknown>;
+  version: number;
+  status: ToolHealth;
+  lastCheckAt: number | null;
+  lastOkAt: number | null;
+  brokenSince: number | null;
+  cause: string | null;
+  [key: string]: unknown;
+}
+
+/** One connector with its tools. */
+export interface ConnectorDetail extends Connector {
+  toolList: ConnectorTool[];
+}
+
+/**
+ * A tool's call (a pilotfish task: billed like one, in History with its replay). `ok` is null while it runs, then
+ * true with `data` (the tool's output), or false with `cause` (`site_changed`, `quiet_wrong`, `tool_bug`, `access`,
+ * `input`, `infrastructure`), `code` and `message`.
+ */
+export interface ConnectorCall<T = Record<string, unknown>> {
+  id: string;
+  status: TaskStatus;
+  connector: string;
+  tool: string;
+  version: number;
+  dryRun: boolean;
+  ok: boolean | null;
+  data?: T;
+  cause?: string;
+  code?: string;
+  message?: string;
+  failedStep?: { at: string; op: string };
+  /** A dry run that did every step up to the final one, which it did not take. */
+  stoppedBeforeFinal?: { at: string; op: string; kind?: string };
+  /** The account it ran as on the site, when it ran signed in. */
+  account?: string;
+  costUsd: number;
+  createdAt: number;
+  finishedAt: number | null;
+  /** The call's page in the app. */
+  appUrl: string;
+  /** Where the person answers what it asks (given when the call is made). */
+  answerUrl?: string;
+  /** While it waits on the person (a sign-in, a code). */
+  question?: { id: string; kind: string; message: string };
+  [key: string]: unknown;
+}
+
+/**
+ * A step of an errand: a connector tool call (`tool`: "<connector slug or id>/<tool>") or an agent task (`task`). Values
+ * may be templates: `{{input.<name>}}` and `{{steps.<earlier step id>.output…}}`; a value that is one template whole keeps
+ * its type. A tool that changes something needs `approval`: `pre_approved` (the errand's own yes) or `ask` (each run waits
+ * for a person's). `onlyIfChanged` (a read): end the run quietly when its output is the same as the last finished run's.
+ */
+export type ErrandStep =
+  | { id: string; tool: string; input?: Record<string, unknown>; approval?: "pre_approved" | "ask"; onlyIfChanged?: boolean }
+  | { id: string; task: string; output?: Record<string, unknown>; sites?: string[]; approval?: "ask"; onlyIfChanged?: boolean };
+
+/** An errand's spec. `inputs`: a JSON Schema of an object; `output`: what a run returns (templated), else the last step's. */
+export interface ErrandSpec {
+  inputs?: Record<string, unknown>;
+  /** Per site: run signed in as this identity (`{ identity: "idn_…" }`, a shared project) or saved login (`{ login: "work" }`). */
+  identities?: Record<string, { identity: string } | { login: string }>;
+  steps: ErrandStep[];
+  output?: unknown;
+  /** How long a write whose tool needs repair waits for it (hours, 0-168; default 24) before the run stops. */
+  repairWaitHours?: number;
+}
+
+/** An errand's schedule: the same rules as a saved task's; each run takes `input`. */
+export interface ErrandSchedule {
+  rule: ScheduleRule;
+  describe: string;
+  paused: boolean;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastStatus: string | null;
+  lastRunId: string | null;
+  lastError: string | null;
+  input: Record<string, unknown>;
+  /** What a run with nobody there will meet (a step that waits for a yes). */
+  warnings?: Array<{ kind: string; step?: string; text: string }>;
+  [key: string]: unknown;
+}
+
+/** A saved workflow of connector tool calls and agent tasks. Each change of its spec is a new `version`. */
+export interface Errand {
+  id: string;
+  name: string;
+  description: string;
+  version: number;
+  steps: Array<{ id: string; tool?: string; task?: string; approval?: string; onlyIfChanged?: boolean }>;
+  tools: string[];
+  inputs: Record<string, unknown>;
+  /** One errand (get, create, update): its whole spec, and each tool step as the connector and tool it names. */
+  spec?: ErrandSpec;
+  resolved?: Record<string, { connectorId: string; site: string; tool: string; effect: "read" | "write" }>;
+  webhookUrl: string | null;
+  runs: number;
+  lastRunAt: number | null;
+  schedule: ErrandSchedule | null;
+  project: string;
+  createdAt: number;
+  updatedAt: number;
+  url: string;
+  appUrl: string;
+  [key: string]: unknown;
+}
+
+/** `waiting`: on a person's yes (`wait.kind` approval) or a tool's repair (`repair`). The others are where it ended. */
+export type ErrandRunState = "running" | "waiting" | "done" | "failed" | "stopped" | "cancelled";
+
+export interface ErrandRunStep {
+  id: string;
+  kind: "tool" | "task";
+  tool?: string;
+  state: "queued" | "waiting_approval" | "waiting_repair" | "starting" | "running" | "done" | "failed" | "skipped";
+  /** Its latest task; `jobs` every task it made (a retry, the agent's read while the tool waits for repair). */
+  jobId: string | null;
+  jobs: string[];
+  output?: unknown;
+  error?: string;
+  /** Read by the agent with the tool's output schema while the tool waits for repair. */
+  assisted?: boolean;
+  stoppedBeforeFinal?: { at: string; op: string; kind?: string };
+  attempts: number;
+  startedAt: number | null;
+  endedAt: number | null;
+}
+
+/** What a waiting run waits for. */
+export type ErrandRunWait =
+  | { kind: "approval"; step: string; index: number; tool?: string; site?: string; input?: unknown; since: number }
+  | { kind: "repair"; step: string; index: number; tool: string; site: string; until: number; since: number };
+
+/** A run of an errand. `error` is `<code>: <message>` (`declined`, `write_unknown`, `repair_timeout`, `template`…). */
+export interface ErrandRun<T = unknown> {
+  id: string;
+  errandId: string;
+  errand: string | null;
+  version: number;
+  state: ErrandRunState;
+  source: string;
+  dryRun: boolean;
+  input: Record<string, unknown>;
+  output?: T;
+  /** A watch (`onlyIfChanged`) that found nothing new: the later steps were skipped. */
+  unchanged?: boolean;
+  error?: string;
+  wait?: ErrandRunWait;
+  steps: ErrandRunStep[];
+  costUsd: number;
+  startedAt: number;
+  updatedAt: number;
+  endedAt: number | null;
+  appUrl: string;
+  [key: string]: unknown;
+}
+
+/** How to call a tool. */
+export interface ConnectorCallOptions {
+  input?: Record<string, unknown>;
+  /** Every step up to the final one (a write's post or send), never that one. */
+  dryRun?: boolean;
+  /** Which of your saved logins on the site (its name); leave out for your default one. */
+  login?: string;
+  /** In a shared project: the identity (`idn_…`) to call as. */
+  identity?: string;
+  /** Seconds (0-300) the request waits for the result; past it the call goes on (read it with `getCall`). */
+  wait?: number;
+  /** Where `job.finished` goes when the call ends. */
+  webhookUrl?: string;
+}

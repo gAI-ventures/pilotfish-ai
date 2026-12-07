@@ -363,7 +363,9 @@ export const CHALLENGE_RULES: TextRule[] = [
   { category: "bot_challenge", signal: "generic \"checking your browser\" interstitial", all: [/checking your browser|please wait while we (verify|check)|browser check|verifying (that )?you are (a )?human|verify(ing)? you are human|verifying your (device|browser)/], sparse: true, autoResolvable: true },
   // "Solve this puzzle to protect your account" (17 Nov: a sign-in's puzzle page, its puzzle drawn by a script no frame
   // signature knows, read as the sign-in itself; the run ended there while the person was at hand to solve it).
-  { category: "captcha", signal: "generic \"are you a robot\" gate", all: [/are you a (robot|human)|prove you('?re| are) (not a robot|human)|complete the (security check|captcha)|please verify you are (a )?human|i'?m not a robot|human verification|solve (this|the) puzzle/], sparse: true },
+  // "Prove your humanity … let us know you're a real person" (7 Dec: a forum's check page in a plain Chrome, read as no
+  // obstacle, so a connector's step failed as a site change rather than access).
+  { category: "captcha", signal: "generic \"are you a robot\" gate", all: [/are you a (robot|human)|prove you('?re| are) (not a robot|human)|prove your humanity|(show|tell|let) us (know )?(that )?you('?re| are) (a )?(human|real person)|confirm (that )?you('?re| are) a (real person|human)|complete the (security check|captcha)|please verify you are (a )?human|i'?m not a robot|human verification|solve (this|the) puzzle/], sparse: true },
 ];
 
 const OTP_TEXT = [

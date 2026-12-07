@@ -94,6 +94,17 @@ describe("tier A: main response", () => {
     expect(at("https://docs.example/private", 403, "Sign in to view", "This document is shared with your team only.")?.category ?? "none").not.toBe("hard_block");
   });
 
+  it("a robot gate in other words (\"prove your humanity\", \"let us know you're a real person\") is a check; a page that only mentions a real person is not", () => {
+    const small = (url: string, title: string, text: string) => S(url, [E("h1", {}, [title]), E("p", {}, [text])], { title });
+    const at = (url: string, title: string, text: string) => classify({ snapshot: small(url, title, text) });
+    expect(at("https://forum.example/r/x/top", "Prove your humanity", "We're committed to safety and security. But not for bots. Complete the challenge below and let us know you're a real person.")).toMatchObject({ category: "captcha", blocking: true });
+    expect(at("https://shop.example/a", "One moment", "Please confirm you are a real person to continue.")).toMatchObject({ category: "captcha", blocking: true });
+    expect(at("https://shop.example/a", "Show us you're human", "Complete the check below.")).toMatchObject({ category: "captcha", blocking: true });
+    // A page that only speaks of a real person (support, a signature) is no check.
+    expect(at("https://help.example/contact", "Contact us", "Questions? Just reply: a real person reads every message.").category).toBe("none");
+    expect(at("https://help.example/hours", "Talk to a real person", "Our team answers calls from 9 to 5.").category).toBe("none");
+  });
+
   it("Kasada 429 + x-kpsdk-* is an auto-resolvable bot challenge", () => {
     expect(classify({ response: { url: "https://a.example/", status: 429, headers: { "x-kpsdk-ct": "0abc" } } })).toMatchObject({ category: "bot_challenge", vendor: "kasada", autoResolvable: true });
     expect(classify({ response: { url: "https://a.example/", status: 200, headers: { "x-kpsdk-ct": "0abc" } } }).category).toBe("none");

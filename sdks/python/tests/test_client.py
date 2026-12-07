@@ -563,3 +563,86 @@ def test_sign_in_of_checks_the_field_as_the_typescript_sdk_does() -> None:
     assert pilotfish.sign_in_of(q("password")) is None
     assert pilotfish.sign_in_of({"id": "q2", "category": "captcha", "signIn": {"ways": ["password"], "providers": []}}) is None
     assert pilotfish.sign_in_of(None) is None
+
+
+def call_view(**o: Any) -> Dict[str, Any]:
+    return {"id": "job_c", "status": "queued", "connector": "reddit", "tool": "list_top_posts", "version": 1, "dryRun": False, "ok": None, "costUsd": 0, "createdAt": 1, "finishedAt": None, "appUrl": "https://app/tasks/job_c", **o}
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_connectors_list_call_and_run_to_the_end_or_a_question(mode: str) -> None:
+    s = scripted(
+        js({"connectors": [{"id": "con_1", "slug": "reddit", "site": "reddit.com", "tools": 5}]}),
+        js({"connector": "reddit", "tools": [{"name": "list_top_posts", "effect": "read"}]}),
+        js({"id": "con_1", "slug": "reddit", "toolList": []}),
+        js({**call_view(), "answerUrl": "https://api/a/job_c?t=x"}, 202),
+        js(call_view(status="running")),
+        js(call_view(status="done", ok=True, data={"posts": []})),
+    )
+    c = s.client(mode)
+    assert [x["slug"] for x in resolve(c.connectors.list())] == ["reddit"]
+    assert resolve(c.connectors.tools("reddit"))[0]["name"] == "list_top_posts"
+    assert resolve(c.connectors.get("reddit"))["toolList"] == []
+    done = resolve(c.connectors.run("reddit", "list_top_posts", {"community": "rentals"}, dryRun=False, poll_interval=0))
+    assert done["ok"] is True and done["data"] == {"posts": []}
+    assert done["answerUrl"] == "https://api/a/job_c?t=x"
+    assert s.calls[3].method == "POST" and s.calls[3].url.path == "/connectors/reddit/tools/list_top_posts/calls"
+    assert s.calls[3].body == {"dryRun": False, "input": {"community": "rentals"}}
+    assert s.calls[4].url.path == "/connectors/calls/job_c"
+    q = scripted(js(call_view(), 202), js(call_view(status="needs_input", question={"id": "q1", "kind": "login", "message": "Sign in"})))
+    assert resolve(q.client(mode).connectors.run("reddit", "create_post", {"community": "x", "title": "y"}, poll_interval=0))["question"]["id"] == "q1"
+    slow = scripted(js(call_view(), 202))
+    assert isinstance(raises(lambda: slow.client(mode).connectors.run("reddit", "list_top_posts", timeout=0)), WaitTimeoutError)
+    one = scripted(js(call_view(status="failed", ok=False, cause="access", code="signed_out")))
+    assert resolve(one.client(mode).connectors.get_call("job_c"))["cause"] == "access"
+
+
+def run_view(**o: Any) -> Dict[str, Any]:
+    return {"id": "erun_1", "errandId": "err_1", "errand": "Top note", "version": 1, "state": "running", "source": "sdk_python", "dryRun": False, "input": {}, "steps": [], "costUsd": 0, "startedAt": 1, "updatedAt": 1, "endedAt": None, "appUrl": "https://app/errands/err_1?run=erun_1", **o}
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_errands_made_run_answered_and_scheduled(mode: str) -> None:
+    errand = {"id": "err_1", "name": "Top note", "version": 1, "steps": [], "tools": [], "inputs": {}, "webhookUrl": None, "runs": 0, "lastRunAt": None, "schedule": None}
+    spec = {"steps": [{"id": "top", "tool": "reddit/list_top_posts", "input": {"community": "{{input.c}}"}}]}
+    s = scripted(
+        js(errand, 201),
+        js({**errand, "version": 2}),
+        js({"errands": [errand]}),
+        js(run_view(), 202),
+        js(run_view()),
+        js(run_view(state="done", output={"posts": []}, endedAt=2)),
+        js({"runs": [run_view(state="done")], "nextBefore": 1}),
+    )
+    c = s.client(mode)
+    assert resolve(c.errands.create(name="Top note", spec=spec))["id"] == "err_1"
+    assert s.calls[0].body == {"name": "Top note", "spec": spec}
+    assert resolve(c.errands.update("err_1", webhookUrl=None))["version"] == 2
+    assert (s.calls[1].method, s.calls[1].url.path, s.calls[1].body) == ("PUT", "/errands/err_1", {"webhookUrl": None})
+    assert [e["id"] for e in resolve(c.errands.list())] == ["err_1"]
+    done = resolve(c.errands.run("err_1", {"c": "rentals"}, dryRun=True, poll_interval=0))
+    assert done["state"] == "done" and done["output"] == {"posts": []}
+    assert (s.calls[3].method, s.calls[3].url.path, s.calls[3].body) == ("POST", "/errands/err_1/runs", {"dryRun": True, "input": {"c": "rentals"}})
+    assert s.calls[4].url.path == "/errands/runs/erun_1"
+    page = resolve(c.errands.runs("err_1", limit=1))
+    assert page["nextBefore"] == 1 and s.calls[6].url.params.get("limit") == "1"
+
+    # A run that waits on a yes comes back with what it waits for; approve answers it; a time limit raises.
+    wait = {"kind": "approval", "step": "post", "index": 1, "tool": "reddit/create_post", "site": "reddit.com", "input": {"title": "Hi"}, "since": 1}
+    w = scripted(js(run_view(), 202), js(run_view(state="waiting", wait=wait)), js(run_view(state="done")))
+    assert resolve(w.client(mode).errands.run("err_1", poll_interval=0))["wait"] == wait
+    assert resolve(w.client(mode).errands.approve("erun_1", "post"))["state"] == "done"
+    assert (w.calls[2].url.path, w.calls[2].body) == ("/errands/runs/erun_1/approve", {"step": "post"})
+    slow = scripted(js(run_view(), 202))
+    assert isinstance(raises(lambda: slow.client(mode).errands.run("err_1", timeout=0)), WaitTimeoutError)
+
+    # Schedules: set with each run's input; refused while not ready (409 with what to settle).
+    rule = {"repeat": "daily", "time": "09:00", "tz": "Asia/Kolkata"}
+    sc = scripted(
+        js({"rule": rule, "describe": "Daily at 09:00", "paused": False, "nextRunAt": 5, "input": {"c": "rentals"}, "warnings": []}, 201),
+        js({"error": "settle these first", "code": "not_ready", "blockers": [{"kind": "sign_in", "site": "reddit.com", "text": "Sign in"}]}, 409),
+    )
+    assert resolve(sc.client(mode).errands.set_schedule("err_1", rule=rule, input={"c": "rentals"}))["describe"] == "Daily at 09:00"
+    assert (sc.calls[0].method, sc.calls[0].url.path, sc.calls[0].body) == ("PUT", "/errands/err_1/schedule", {"rule": rule, "input": {"c": "rentals"}})
+    refused = raises(lambda: sc.client(mode).errands.set_schedule("err_1", rule=rule))
+    assert isinstance(refused, ConflictError) and refused.code == "not_ready"

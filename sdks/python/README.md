@@ -122,8 +122,8 @@ pf.tasks.create("Book a table for two at 8 pm tomorrow at Olive, Bandra", askMod
 `"reasoning": "low"` is the cheapest and quickest (one cheap check at the end); `"medium"`; `"high"` is the default
 (a cheap check first and a stronger one when in doubt, the plan revised when an answer is rejected or the run stalls,
 a stronger model for a few steps on a stall); `"extra"` has a stronger model do the task, checks every milestone and
-has a second judge settle disagreements. A follow-up keeps the session's unless it sets its own; with a picked
-`model`, that model does every step.
+has a second judge settle disagreements. Under Auto, Claude Opus plans at every level but `"low"`. A follow-up keeps
+the session's unless it sets its own; with a picked `model`, that model does every step.
 
 ```python
 pf.tasks.run("Compare the three cheapest 65-inch TVs on example.com", reasoning="extra")
@@ -198,6 +198,37 @@ pf.schedules.create(savedTaskId=saved["id"], rule={"repeat": "weekdays", "time":
 Saved tasks and schedules live in your Personal project (an org key's shared project has none: `ConflictError` with
 code `shared_project`). What would stop a scheduled run with nobody there is settled before it is saved
 (`ConflictError` with code `not_ready`).
+
+## Connectors and errands
+
+A connector is a site's typed tools: each runs fixed browser steps as your account on the site, with no model, and
+returns typed data (pilotfish's own for Reddit and LinkedIn; your own from the app's Builder). An errand chains tools
+and tasks, one step's output feeding the next, on demand or on a schedule.
+
+```python
+call = pf.connectors.run("reddit", "list_top_posts", {"community": "programming", "window": "week", "limit": 5})
+print(call["data"] if call["ok"] else (call["cause"], call["message"]))
+
+errand = pf.errands.create(name="Share the week's top post", spec={
+    "inputs": {"type": "object", "properties": {"community": {"type": "string"}}, "required": ["community"]},
+    "steps": [
+        {"id": "top", "tool": "reddit/list_top_posts", "input": {"community": "{{input.community}}", "window": "week", "limit": 1}},
+        {"id": "share", "tool": "linkedin/create_post", "input": {"text": "This week's top post: {{steps.top.output.posts.0.url}}"}, "approval": "ask"},
+    ],
+})
+run = pf.errands.run(errand["id"], {"community": "programming"})
+if run["state"] == "waiting":
+    pf.errands.approve(run["id"], run["wait"]["step"])  # only with the person's say-so
+pf.errands.set_schedule(errand["id"], rule={"repeat": "weekly", "days": [1], "time": "09:00", "tz": "Asia/Kolkata"},
+                        input={"community": "programming"})
+```
+
+`connectors`: `list`, `get`, `tools`, `call` (at once, or after `wait` seconds), `get_call` and `run` (waits for the
+end). `dryRun=True` does every step of a write up to its final one and stops. `errands`: `list`, `get`, `create`,
+`update`, `delete`, `start`, `get_run`, `runs`, `run`, `approve`, `decline`, `cancel`, `get_schedule`,
+`set_schedule` and `delete_schedule`. A call and each errand step are tasks, billed like one. A write step needs
+`approval`: `ask` (each run waits for a yes) or `pre_approved`. A schedule is refused (`ConflictError` with code
+`not_ready`) while a run with nobody there could not finish.
 
 ## Usage
 
