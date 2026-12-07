@@ -12,7 +12,7 @@ For people and teams using Claude Code, Claude.ai, Claude Desktop, Codex CLI, Cu
 paid service: you need a pilotfish account ([sign up with Google](https://pilotfish.gai.ventures/signup)), and tasks
 are paid from your organization's credits.
 
-> **Launch offer: new accounts start with $1 free**, no card needed.
+> Pay as you go, from $5. Any sign-up credit on offer is on the [pricing page](https://pilotfish.gai.ventures/pricing).
 
 ```sh
 claude mcp add --transport http pilotfish https://pilotfish-be.gai.ventures/mcp
@@ -58,7 +58,7 @@ Want a browser on your own computer for free, driven by your agent's own model, 
 1. **Have an account.** [Sign up with Google](https://pilotfish.gai.ventures/signup) and name your organization (you
    become its primary admin), or accept an emailed invitation to join an existing one as a member or an admin.
 2. **Make sure the organization has credits.** Admins add them under **Org settings → Credits** in the app (pay as you go,
-   from $5, with optional auto reload; launch offer: new accounts start with $1 of free credit). Members run tasks on the organization's credits within any allowance an
+   from $5, with optional auto reload). Members run tasks on the organization's credits within any allowance an
    admin sets for them.
 3. **Connect your agent** (below). The simplest way is to sign in from your client, which then acts as you. Scripts,
    servers and shared agents use an API key instead (Org settings → API keys). The app's **MCP** page
