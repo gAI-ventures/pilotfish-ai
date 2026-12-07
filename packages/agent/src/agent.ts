@@ -402,6 +402,12 @@ export interface AgentOptions {
   awaitLoading?: boolean;
   /** Enable the batch `fill` tool (all fields + optional submit in one action). Default false. */
   enableFill?: boolean;
+  /**
+   * Only the direct executor drives this agent (a compiled connector recipe, recipe.ts): no model reads a note. A check
+   * page whose solved token waits in a form is then sent by the challenge ladder itself, where a model run is told to
+   * press submit. Default false.
+   */
+  compiled?: boolean;
   /** "fast" uses the batching system prompt meant for routed sessions. Default "default". */
   promptVariant?: "default" | "fast";
   /**
