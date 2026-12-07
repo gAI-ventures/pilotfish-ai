@@ -45,7 +45,7 @@ Want a browser on your own computer for free, driven by your agent's own model, 
 - **Connectors for the sites you use most.** A connector turns a site into typed tools (a community's top posts, a
   search for people, a post) that run fixed steps as your account with no model, and return typed data; errands chain
   them, with a task where one is needed, on demand or on a schedule. pilotfish's catalog has Reddit and LinkedIn;
-  your organization makes its own in the app's Builder. Each connector is also an MCP server of its own.
+  your organization adds its own through the REST API. Each connector is also an MCP server of its own.
 - **Always on.** Tasks run in the cloud, so they carry on while your laptop sleeps. A follow-up picks up the same
   session where it left off.
 - **You can see everything.** Watch any task live or take control, replay it afterwards, and see what each one cost.

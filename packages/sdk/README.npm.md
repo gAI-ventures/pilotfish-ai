@@ -149,7 +149,7 @@ Saved tasks and schedules live in your Personal project (a person's own key); an
 ### Connectors and errands
 
 A connector is a site's typed tools: each runs fixed browser steps as your account on the site, with no model, and
-returns typed data (pilotfish's own for Reddit and LinkedIn; your own from the app's Builder). An errand chains tools
+returns typed data (pilotfish's own for Reddit and LinkedIn; your own through the REST API). An errand chains tools
 and tasks, one step's output feeding the next, on demand or on a schedule.
 
 ```ts
