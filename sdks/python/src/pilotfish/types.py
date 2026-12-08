@@ -453,6 +453,8 @@ class Connector(TypedDict, total=False):
     kind: Literal["catalog", "workspace"]
     health: str
     signIn: Literal["supported", "none"]
+    #: On for this account: a connector whose tools sign in is enabled once its site has a saved login or signed-in session.
+    enabled: bool
     tools: int
     editable: bool
     checks: bool
