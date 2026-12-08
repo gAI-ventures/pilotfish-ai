@@ -547,7 +547,7 @@ export interface AgentOptions {
    * with Google") whose login was typed in this run is reported for the provider too, once the site behind it is signed
    * in: the provider's own pages are left by then, so no look of theirs ever finishes it.
    */
-  onSignedIn?: (e: { site: string; host: string; url: string; by: "saved" | "person" | "passkey"; password?: true }) => void | Promise<void>;
+  onSignedIn?: (e: { site: string; host: string; url: string; by: "saved" | "person" | "passkey"; password?: true; via?: string }) => void | Promise<void>;
   /**
    * The task's site works by place (the start-context step's `byPlace`, read when asked: it may arrive after the run
    * starts). Then the first search waits until the run has set the site's delivery address or location (`placeGate`).
@@ -7442,7 +7442,7 @@ export class Agent {
     const pw = (x: string) => (this.typedPasswords.has(x) ? { password: true as const } : {});
     const tell = async () => {
       if (provider) await Promise.resolve(cb({ site: provider, host: provider, url: `https://${provider}/`, by: pv?.by ?? s.by, ...pw(provider) })).catch(() => undefined);
-      await cb({ site, host, url: this.secrets.scrub(snap.url), by: s.by, ...pw(site) });
+      await cb({ site, host, url: this.secrets.scrub(snap.url), by: s.by, ...pw(site), ...(s.via ? { via: s.via } : {}) });
     };
     await Promise.race([Promise.resolve().then(tell).catch(() => undefined), sleep(clearedMs)]);
   }
