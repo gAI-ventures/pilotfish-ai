@@ -802,3 +802,13 @@ describe("telling the run to stop is the person's own stop (1 Dec)", () => {
     for (const t of ["Answer: Add the 500 g tub to the cart now and check out once the outlet reopens", "Answer: Look at the other outlets instead", "leave it to you", "order it with my saved card"]) expect(holdsBack(t), t).toBe(false);
   });
 });
+
+describe("composer openers", () => {
+  const click = (label: string) => new DefaultPolicy().check({ tool: "click", input: { ref: "e1" }, url: "https://social.example.com/feed", target: `<div role="button">${label}</div>`, task: "draft a post, do not publish" });
+  it("lets a control that only opens a composer through", async () => {
+    for (const l of ["Start a post", "Create a post", "Write a message", "New thread", "Compose new message"]) expect((await click(l)).kind, l).toBe("allow");
+  });
+  it("still confirms the send itself", async () => {
+    for (const l of ["Post", "Publish post", "Send message", "Post a reply now", "Share"]) expect((await click(l)).kind, l).toBe("confirm");
+  });
+});

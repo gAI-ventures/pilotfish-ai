@@ -196,6 +196,13 @@ const CART_EDIT = /\b(remove|delete)\b[^.<>]{0,30}\b(from|in)\s+(?:the |your |my
  * heading it passes as `page`: "Your basket", "Cart items"): a bare "Remove" or "Delete" there takes an item out (29 Nov, a live run: "replace the olive
  * oil with sunflower oil, keep the rest" asked to confirm the basket's "Remove").
  */
+/**
+ * A control that only opens a composer or a new draft ("Start a post", "Write a message", "New thread"): nothing is sent
+ * until the composer's own send or publish button, which is judged when it is clicked. The whole label must be the opener,
+ * so "Post", "Publish post" or "Send message" are still steps.
+ */
+const OPENS_COMPOSER = /^\s*(?:start|create|write|compose|draft|new)\s+(?:a\s+|an\s+|new\s+)*(?:post|message|thread|comment|reply|update|article|tweet|story)\s*$/i;
+
 const CART_PLACE = /\b(?:cart|basket|bag|trolley|shopping list)s?\b/i;
 
 /**
@@ -409,6 +416,8 @@ export class DefaultPolicy implements ActionPolicy {
         // Out of a cart, or one fewer: never a payment or a deletion of anything that cannot be added back. Whether it
         // takes out what the person wants kept is checked against their words before it is pressed (precommit.ts).
         if (p.kind === "delete" && (CART_EDIT.test(label) || (inCart && !ACCOUNT_THING.test(label))) && !UNAMBIGUOUS_STEP.test(label)) return { kind: "allow", note: "cart edit", cartEdit: true };
+        // Opens a composer: the send is a later click.
+        if (p.kind === "send" && OPENS_COMPOSER.test(label)) return { kind: "allow", note: "opens a composer" };
         // A sign-in code sent to the person: nothing sent on their behalf.
         if (p.kind === "send" && SENDS_CODE.test(label) && !UNAMBIGUOUS_STEP.test(label)) return { kind: "allow" };
         // A filter taken off (its own words say so, or it sits in a group of filters, a chip's ×): an amount in it is
