@@ -3576,6 +3576,17 @@ export class Agent {
     return this.stopRequest;
   }
 
+  /** Lets the agent act again after a stop (a caller that changed what stopped it, e.g. signed in after a signed-out
+   *  block, and tries again on purpose). */
+  clearStop(): void {
+    this.stopRequest = null;
+  }
+
+  /** Puts back a stop cleared with `clearStop` when the caller did not go on after all. */
+  restoreStop(stop: { category: string; vendor?: string; message: string }): void {
+    this.stopRequest ??= stop;
+  }
+
   /** Compact text of the current page for planners (interactive elements only, capped). */
   async pageOutline(maxChars = 6_000): Promise<string> {
     const snap = await captureSnapshot(this.page, { viewportBand: 1, previous: this.lastSnapshot });
