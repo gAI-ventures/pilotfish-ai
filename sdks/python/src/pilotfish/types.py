@@ -543,6 +543,42 @@ class ErrandSchedule(TypedDict, total=False):
     warnings: List[Dict[str, Any]]
 
 
+class ErrandBlock(TypedDict, total=False):
+    """A step whose connector tool needs repair. While an errand's ``blocked`` is not empty it is disabled: a run is
+    refused (409 ``errand_blocked``) and a scheduled run is recorded blocked."""
+
+    step: str
+    connector: str
+    connectorId: str
+    tool: str
+    status: str
+    text: str
+
+
+class BuilderSession(TypedDict, total=False):
+    """A Builder session: Claude building a connector, a tool or an errand, or repairing a tool, watched live in the app
+    (``appUrl``: /connectors/sessions/<id>). ``skillsVersion``: the skill set it runs on."""
+
+    id: str
+    kind: str
+    state: str
+    plan: Any
+    skillsVersion: str
+    connectorId: Optional[str]
+    toolId: Optional[str]
+    appUrl: str
+
+
+class Skill(TypedDict, total=False):
+    """One Builder skill with the lessons it has learned; ``body`` (its text) comes with get_skill."""
+
+    name: str
+    description: str
+    version: str
+    body: str
+    lessons: Any
+
+
 class Errand(TypedDict, total=False):
     """A saved workflow of connector tool calls and agent tasks. Each change of its spec is a new ``version``; ``spec`` and
     ``resolved`` (each tool step as the connector and tool it names) come with one errand."""
@@ -565,6 +601,7 @@ class Errand(TypedDict, total=False):
     updatedAt: int
     url: str
     appUrl: str
+    blocked: List[ErrandBlock]
 
 
 # ``waiting``: on a person's yes (``wait["kind"]`` approval) or a tool's repair (``repair``); the others are where it ended.

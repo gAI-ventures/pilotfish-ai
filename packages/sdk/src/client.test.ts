@@ -174,6 +174,39 @@ describe("Pilotfish (hosted client)", () => {
     expect(await one.client().connectors.getCall("job_c")).toMatchObject({ ok: false, cause: "access" });
   });
 
+  it("builder: repairs and adds tools, starts, reads, steers and stops sessions, reads skills, with the API's bodies", async () => {
+    const session = { id: "bs_1", kind: "repair", state: "running", skillsVersion: "1.abcd1234", connectorId: "con_1", toolId: "t1", appUrl: "/connectors/sessions/bs_1" };
+    const s = scripted([
+      () => json({ session }, 201),
+      () => json({ session: { ...session, kind: "tool" } }, 201),
+      () => json({ session: { ...session, kind: "errand" } }, 201),
+      () => json({ session, messages: [{ seq: 3, at: 1, channel: "main", role: "assistant", text: "hi" }], next: 3 }),
+      () => json({ session }, 202),
+      () => json({ session }, 202),
+      () => json({ stopped: true, session: { ...session, state: "stopped" } }),
+      () => json({ version: "1.abcd1234", base: "1", skills: [{ name: "repair-tool", description: "d", lessons: 0 }] }),
+      () => json({ name: "repair-tool", description: "d", version: "1.abcd1234", body: "# x", lessons: [] }),
+    ]);
+    const c = s.client();
+    expect((await c.connectors.repairTool("my-site", "list_items", { message: "the list moved" })).id).toBe("bs_1");
+    expect([s.calls[0]!.method, s.calls[0]!.url.pathname, s.calls[0]!.body]).toEqual(["POST", "/connectors/my-site/tools/list_items/repair", { message: "the list moved" }]);
+    expect((await c.connectors.addTool("my-site", { message: "read one item" })).kind).toBe("tool");
+    expect([s.calls[1]!.url.pathname, s.calls[1]!.body]).toEqual(["/connectors/my-site/tools", { message: "read one item" }]);
+    expect((await c.connectors.startBuilderSession({ kind: "errand", message: "each morning" })).kind).toBe("errand");
+    expect([s.calls[2]!.url.pathname, s.calls[2]!.body]).toEqual(["/builder/sessions", { kind: "errand", message: "each morning" }]);
+    const read = await c.connectors.getBuilderSession("bs_1", { after: 2 });
+    expect([read.next, read.messages[0]!.seq, s.calls[3]!.url.pathname, s.calls[3]!.url.searchParams.get("after")]).toEqual([3, 3, "/builder/sessions/bs_1", "2"]);
+    await c.connectors.sendBuilderMessage("bs_1", "why?", "side");
+    expect([s.calls[4]!.url.pathname, s.calls[4]!.body]).toEqual(["/builder/sessions/bs_1/messages", { text: "why?", channel: "side" }]);
+    await c.connectors.answerBuilderApproval("bs_1", "ap_1", true);
+    expect([s.calls[5]!.url.pathname, s.calls[5]!.body]).toEqual(["/builder/sessions/bs_1/approvals/ap_1", { yes: true }]);
+    expect((await c.connectors.stopBuilderSession("bs_1")).state).toBe("stopped");
+    expect(s.calls[6]!.url.pathname).toBe("/builder/sessions/bs_1/stop");
+    expect((await c.connectors.listSkills()).skills[0]!.name).toBe("repair-tool");
+    expect((await c.connectors.getSkill("repair-tool")).body).toBe("# x");
+    expect(s.calls[8]!.url.pathname).toBe("/skills/repair-tool");
+  });
+
   it("errands: made, changed and run with the API's bodies; a run waits on a yes or ends; schedules", async () => {
     const run = (o: Record<string, unknown> = {}) => ({ id: "erun_1", errandId: "err_1", errand: "Top note", version: 1, state: "running", source: "sdk_ts", dryRun: false, input: {}, steps: [], costUsd: 0, startedAt: 1, updatedAt: 1, endedAt: null, appUrl: "https://app/errands/err_1?run=erun_1", ...o });
     const errand = { id: "err_1", name: "Top note", description: "", version: 1, steps: [], tools: [], inputs: {}, webhookUrl: null, runs: 0, lastRunAt: null, schedule: null, project: "personal", createdAt: 1, updatedAt: 1, url: "u", appUrl: "a" };

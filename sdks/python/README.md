@@ -228,7 +228,21 @@ end). `dryRun=True` does every step of a write up to its final one and stops. `e
 `update`, `delete`, `start`, `get_run`, `runs`, `run`, `approve`, `decline`, `cancel`, `get_schedule`,
 `set_schedule` and `delete_schedule`. A call and each errand step are tasks, billed like one. A write step needs
 `approval`: `ask` (each run waits for a yes) or `pre_approved`. A schedule is refused (`ConflictError` with code
-`not_ready`) while a run with nobody there could not finish.
+`not_ready`) while a run with nobody there could not finish. While a tool an errand uses needs repair, the errand lists
+it in `blocked` and is disabled (a run raises `ConflictError` with code `errand_blocked`).
+
+Claude builds and repairs connectors in pilotfish's Builder, watched live in the app (`session["appUrl"]`):
+
+```python
+s = pf.connectors.repair_tool("my-site", "list_items", message="the list moved")  # a tool that needs repair
+pf.connectors.add_tool("my-site", "read one item's details")                       # a new tool
+pf.connectors.start_builder_session("connector", "list my orders", site="example.com")
+view = pf.connectors.get_builder_session(s["id"])  # {"session", "messages", "next"}
+```
+
+Also `send_builder_message`, `answer_builder_approval`, `stop_builder_session`, and `list_skills` / `get_skill` (the
+skills the Builder works by, with the lessons they have learned). A repair or a new tool on pilotfish's own connectors
+is for super admins; on your project's, for whoever can edit it.
 
 ## Usage
 

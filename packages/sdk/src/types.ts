@@ -650,6 +650,53 @@ export interface Errand {
   updatedAt: number;
   url: string;
   appUrl: string;
+  /** Tools it uses that need repair: while not empty the errand is disabled (a run is refused, 409 `errand_blocked`). */
+  blocked?: ErrandBlock[];
+  [key: string]: unknown;
+}
+
+/** A step whose connector tool needs repair; the errand is disabled until it is repaired. */
+export interface ErrandBlock {
+  step: string;
+  connector: string;
+  connectorId: string;
+  tool: string;
+  status: string;
+  text: string;
+}
+
+/** A Builder session: Claude building a connector, a tool or an errand, or repairing a tool, watched live in the app. */
+export interface BuilderSession {
+  id: string;
+  kind: "connector" | "errand" | "tool" | "repair" | (string & {});
+  state: string;
+  plan?: unknown;
+  /** The skill set it runs on ("<base>.<hash8>"). */
+  skillsVersion?: string;
+  connectorId?: string | null;
+  toolId?: string | null;
+  /** /connectors/sessions/:id in the app. */
+  appUrl: string;
+  [key: string]: unknown;
+}
+
+/** One message of a Builder session. */
+export interface BuilderMessage {
+  seq: number;
+  at: number;
+  channel: "main" | "side" | (string & {});
+  role: string;
+  [key: string]: unknown;
+}
+
+/** One Builder skill (build-connector-tool, build-errand, repair-tool) with the lessons it has learned. */
+export interface Skill {
+  name: string;
+  description: string;
+  version?: string;
+  /** The SKILL.md text (getSkill only). */
+  body?: string;
+  lessons: unknown;
   [key: string]: unknown;
 }
 

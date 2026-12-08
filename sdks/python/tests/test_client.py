@@ -433,8 +433,8 @@ def test_context_managers_close_their_own_client() -> None:
 
 # ------------------------------------------------------------------------------------------------- sync/async parity
 
-SYNC_RESOURCES = {"tasks": client_mod.Tasks, "batches": client_mod.Batches, "identities": client_mod.Identities, "saved_tasks": client_mod.SavedTasks, "schedules": client_mod.Schedules, "usage": client_mod.UsageApi}
-ASYNC_RESOURCES = {"tasks": client_mod.AsyncTasks, "batches": client_mod.AsyncBatches, "identities": client_mod.AsyncIdentities, "saved_tasks": client_mod.AsyncSavedTasks, "schedules": client_mod.AsyncSchedules, "usage": client_mod.AsyncUsageApi}
+SYNC_RESOURCES = {"tasks": client_mod.Tasks, "batches": client_mod.Batches, "identities": client_mod.Identities, "saved_tasks": client_mod.SavedTasks, "schedules": client_mod.Schedules, "usage": client_mod.UsageApi, "connectors": client_mod.Connectors, "errands": client_mod.Errands}
+ASYNC_RESOURCES = {"tasks": client_mod.AsyncTasks, "batches": client_mod.AsyncBatches, "identities": client_mod.AsyncIdentities, "saved_tasks": client_mod.AsyncSavedTasks, "schedules": client_mod.AsyncSchedules, "usage": client_mod.AsyncUsageApi, "connectors": client_mod.AsyncConnectors, "errands": client_mod.AsyncErrands}
 
 
 def public(cls: type) -> Dict[str, inspect.Signature]:
@@ -496,6 +496,15 @@ ENDPOINTS: List[tuple] = [
     ("schedules", "update", ("st_1",), {"paused": True}, {"savedTaskId": "st_1"}),
     ("schedules", "delete", ("st_1",), {}, {"ok": True}),
     ("usage", "get", (), {"days": 7}, {}),
+    ("connectors", "repair_tool", ("my-site", "list_items"), {"message": "moved"}, {"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}),
+    ("connectors", "add_tool", ("my-site", "read one"), {"login": "cred_1"}, {"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}),
+    ("connectors", "start_builder_session", ("errand", "each morning"), {"site": "example.com"}, {"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}),
+    ("connectors", "get_builder_session", ("bs_1",), {"after": 2}, {**{"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}, "messages": [], "next": 2}),
+    ("connectors", "send_builder_message", ("bs_1", "why?"), {"channel": "side"}, {"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}),
+    ("connectors", "answer_builder_approval", ("bs_1", "ap_1", True), {}, {"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}),
+    ("connectors", "stop_builder_session", ("bs_1",), {}, {"session": {"id": "bs_1", "appUrl": "/connectors/sessions/bs_1"}}),
+    ("connectors", "list_skills", (), {}, {"version": "1.abcd1234", "base": "1", "skills": []}),
+    ("connectors", "get_skill", ("repair-tool",), {}, {"name": "repair-tool", "body": "# x"}),
 ]
 
 EXPECTED = {
@@ -511,6 +520,15 @@ EXPECTED = {
     ("schedules", "update"): ("PUT", "/schedules/st_1", {"paused": True}),
     ("batches", "create"): ("POST", "/batches", {"tasks": ["a", "b"], "name": "n"}),
     ("batches", "cancel"): ("POST", "/batches/bat_1/cancel", None),
+    ("connectors", "repair_tool"): ("POST", "/connectors/my-site/tools/list_items/repair", {"message": "moved"}),
+    ("connectors", "add_tool"): ("POST", "/connectors/my-site/tools", {"login": "cred_1", "message": "read one"}),
+    ("connectors", "start_builder_session"): ("POST", "/builder/sessions", {"site": "example.com", "kind": "errand", "message": "each morning"}),
+    ("connectors", "get_builder_session"): ("GET", "/builder/sessions/bs_1?after=2", None),
+    ("connectors", "send_builder_message"): ("POST", "/builder/sessions/bs_1/messages", {"text": "why?", "channel": "side"}),
+    ("connectors", "answer_builder_approval"): ("POST", "/builder/sessions/bs_1/approvals/ap_1", {"yes": True}),
+    ("connectors", "stop_builder_session"): ("POST", "/builder/sessions/bs_1/stop", {}),
+    ("connectors", "list_skills"): ("GET", "/skills", None),
+    ("connectors", "get_skill"): ("GET", "/skills/repair-tool", None),
 }
 
 

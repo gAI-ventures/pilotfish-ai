@@ -20,6 +20,7 @@ from ._core import CONTINUE_TEXT, DEFAULT_BASE_URL, DownloadedFile, Page, enc
 from .errors import ConnectionError, WaitTimeoutError
 from .types import (
     Batch,
+    BuilderSession,
     Connector,
     ConnectorCall,
     ConnectorDetail,
@@ -34,6 +35,7 @@ from .types import (
     SavedTask,
     Schedule,
     SessionFile,
+    Skill,
     Task,
     TaskEvent,
     Usage,
@@ -495,6 +497,42 @@ class Connectors:
             cur = self.get_call(first["id"])
 
 
+    def repair_tool(self, ref: str, tool: str, message: Optional[str] = None) -> BuilderSession:
+        """Ask Claude to repair one of a connector's tools (one marked needs_repair): quick fixes first, then Claude by the
+        repair-tool skill. pilotfish's own connectors: super admins only; your project's: whoever can edit it. 409
+        ``repair_running`` or ``paused``."""
+        return self._c.request("POST", f"/connectors/{enc(ref)}/tools/{enc(tool)}/repair", {"message": message} if message else {})["session"]
+
+    def add_tool(self, ref: str, message: str, **fields: Any) -> BuilderSession:
+        """Ask Claude to build a new tool on a connector (``identity``, ``login``; same permissions as repair_tool)."""
+        return self._c.request("POST", f"/connectors/{enc(ref)}/tools", {**_core.body(None, fields), "message": message})["session"]
+
+    def start_builder_session(self, kind: str, message: str, **fields: Any) -> BuilderSession:
+        """Start a Builder session for a new ``connector`` or ``errand`` (``site``, ``identity``, ``login``)."""
+        return self._c.request("POST", "/builder/sessions", {**_core.body(None, fields), "kind": kind, "message": message})["session"]
+
+    def get_builder_session(self, id: str, after: Optional[int] = None) -> Dict[str, Any]:
+        """A Builder session: ``session`` (state, plan, skillsVersion, what it made), ``messages`` after ``after``, ``next``."""
+        return self._c.request("GET", f"/builder/sessions/{enc(id)}", query={"after": after})
+
+    def send_builder_message(self, id: str, text: str, channel: str = "main") -> BuilderSession:
+        """Tell a Builder session something: ``main`` steers the work, ``side`` asks about it without changing it."""
+        return self._c.request("POST", f"/builder/sessions/{enc(id)}/messages", {"text": text, "channel": channel})["session"]
+
+    def answer_builder_approval(self, id: str, approval_id: str, yes: bool) -> BuilderSession:
+        return self._c.request("POST", f"/builder/sessions/{enc(id)}/approvals/{enc(approval_id)}", {"yes": yes})["session"]
+
+    def stop_builder_session(self, id: str) -> BuilderSession:
+        return self._c.request("POST", f"/builder/sessions/{enc(id)}/stop", {})["session"]
+
+    def list_skills(self) -> Dict[str, Any]:
+        """The Builder's skills: ``version`` ("<base>.<hash8>"), ``base``, ``skills`` (name, description, lessons)."""
+        return self._c.request("GET", "/skills")
+
+    def get_skill(self, name: str) -> Skill:
+        """One skill with its text (``body``) and lessons."""
+        return self._c.request("GET", f"/skills/{enc(name)}")
+
 class Errands:
     """Errands: saved workflows of connector tool calls and agent tasks, run on demand or on a schedule. Each step is a
     task, billed like one. A run under way keeps the version it started on."""
@@ -907,6 +945,42 @@ class AsyncConnectors:
             await _asleep(poll_interval)
             cur = await self.get_call(first["id"])
 
+
+    async def repair_tool(self, ref: str, tool: str, message: Optional[str] = None) -> BuilderSession:
+        """Ask Claude to repair one of a connector's tools (one marked needs_repair): quick fixes first, then Claude by the
+        repair-tool skill. pilotfish's own connectors: super admins only; your project's: whoever can edit it. 409
+        ``repair_running`` or ``paused``."""
+        return (await self._c.request("POST", f"/connectors/{enc(ref)}/tools/{enc(tool)}/repair", {"message": message} if message else {}))["session"]
+
+    async def add_tool(self, ref: str, message: str, **fields: Any) -> BuilderSession:
+        """Ask Claude to build a new tool on a connector (``identity``, ``login``; same permissions as repair_tool)."""
+        return (await self._c.request("POST", f"/connectors/{enc(ref)}/tools", {**_core.body(None, fields), "message": message}))["session"]
+
+    async def start_builder_session(self, kind: str, message: str, **fields: Any) -> BuilderSession:
+        """Start a Builder session for a new ``connector`` or ``errand`` (``site``, ``identity``, ``login``)."""
+        return (await self._c.request("POST", "/builder/sessions", {**_core.body(None, fields), "kind": kind, "message": message}))["session"]
+
+    async def get_builder_session(self, id: str, after: Optional[int] = None) -> Dict[str, Any]:
+        """A Builder session: ``session`` (state, plan, skillsVersion, what it made), ``messages`` after ``after``, ``next``."""
+        return (await self._c.request("GET", f"/builder/sessions/{enc(id)}", query={"after": after}))
+
+    async def send_builder_message(self, id: str, text: str, channel: str = "main") -> BuilderSession:
+        """Tell a Builder session something: ``main`` steers the work, ``side`` asks about it without changing it."""
+        return (await self._c.request("POST", f"/builder/sessions/{enc(id)}/messages", {"text": text, "channel": channel}))["session"]
+
+    async def answer_builder_approval(self, id: str, approval_id: str, yes: bool) -> BuilderSession:
+        return (await self._c.request("POST", f"/builder/sessions/{enc(id)}/approvals/{enc(approval_id)}", {"yes": yes}))["session"]
+
+    async def stop_builder_session(self, id: str) -> BuilderSession:
+        return (await self._c.request("POST", f"/builder/sessions/{enc(id)}/stop", {}))["session"]
+
+    async def list_skills(self) -> Dict[str, Any]:
+        """The Builder's skills: ``version`` ("<base>.<hash8>"), ``base``, ``skills`` (name, description, lessons)."""
+        return await self._c.request("GET", "/skills")
+
+    async def get_skill(self, name: str) -> Skill:
+        """One skill with its text (``body``) and lessons."""
+        return (await self._c.request("GET", f"/skills/{enc(name)}"))
 
 class AsyncErrands:
     """Errands, awaited (see ``Errands``)."""

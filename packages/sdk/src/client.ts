@@ -11,6 +11,9 @@ import type {
   ConnectorCallOptions,
   ConnectorDetail,
   ConnectorTool,
+  BuilderMessage,
+  BuilderSession,
+  Skill,
   Errand,
   ErrandRun,
   ErrandSchedule,
@@ -492,6 +495,45 @@ export class Connectors {
       if (Date.now() >= until) throw new WaitTimeoutError(`Call ${first.id} is still ${cur.status}: it carries on; read it again with getCall.`);
       await sleep(pollMs ?? 2_000, signal);
     }
+  }
+  /**
+   * Ask Claude to repair one of a connector's tools (one marked needs_repair). A session first runs quick fixes, then
+   * Claude by the repair-tool skill. pilotfish's own connectors: super admins only; your project's: whoever can edit it.
+   * 409 `repair_running` or `paused`.
+   */
+  async repairTool(ref: string, tool: string, o: { message?: string } = {}): Promise<BuilderSession> {
+    return (await this.c.request<{ session: BuilderSession }>("POST", `/connectors/${enc(ref)}/tools/${enc(tool)}/repair`, { body: o })).session;
+  }
+  /** Ask Claude to build a new tool on a connector (same permissions as repairTool). */
+  async addTool(ref: string, o: { message: string; identity?: string; login?: string }): Promise<BuilderSession> {
+    return (await this.c.request<{ session: BuilderSession }>("POST", `/connectors/${enc(ref)}/tools`, { body: o })).session;
+  }
+  /** Start a Builder session for a new connector or errand. */
+  async startBuilderSession(o: { kind: "connector" | "errand"; message: string; site?: string; identity?: string; login?: string }): Promise<BuilderSession> {
+    return (await this.c.request<{ session: BuilderSession }>("POST", "/builder/sessions", { body: o })).session;
+  }
+  /** A Builder session (state, plan, skills version, what it made) and its messages after `after` (a `seq`). */
+  getBuilderSession(id: string, o: { after?: number } = {}): Promise<{ session: BuilderSession; messages: BuilderMessage[]; next: number }> {
+    return this.c.request("GET", `/builder/sessions/${enc(id)}`, { query: o });
+  }
+  /** Tell a Builder session something: `main` steers the work, `side` asks about it without changing it. */
+  async sendBuilderMessage(id: string, text: string, channel: "main" | "side" = "main"): Promise<BuilderSession> {
+    return (await this.c.request<{ session: BuilderSession }>("POST", `/builder/sessions/${enc(id)}/messages`, { body: { text, channel } })).session;
+  }
+  /** Answer a Builder session's approval (yes or no). */
+  async answerBuilderApproval(id: string, approvalId: string, yes: boolean): Promise<BuilderSession> {
+    return (await this.c.request<{ session: BuilderSession }>("POST", `/builder/sessions/${enc(id)}/approvals/${enc(approvalId)}`, { body: { yes } })).session;
+  }
+  async stopBuilderSession(id: string): Promise<BuilderSession> {
+    return (await this.c.request<{ session: BuilderSession }>("POST", `/builder/sessions/${enc(id)}/stop`, { body: {} })).session;
+  }
+  /** The Builder's skills and the skill set's version. */
+  listSkills(): Promise<{ version: string; base: string; skills: Skill[]; lessons?: unknown[] }> {
+    return this.c.request("GET", "/skills");
+  }
+  /** One skill with its text and lessons. */
+  getSkill(name: string): Promise<Skill> {
+    return this.c.request("GET", `/skills/${enc(name)}`);
   }
 }
 
