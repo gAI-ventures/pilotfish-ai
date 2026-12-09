@@ -192,8 +192,8 @@ const { session, messages } = await pf.connectors.getBuilderSession(s.id);
 ```
 
 Also `sendBuilderMessage`, `answerBuilderApproval`, `stopBuilderSession`, and `listSkills` / `getSkill` (the skills
-the Builder works by, with the lessons they have learned). A repair or a new tool on pilotfish's own connectors is for
-super admins; on your project's, for whoever can edit it.
+the Builder works by, with the lessons they have learned). A `tool` message has the step's `line`, `ok` and `ms`. A
+repair or a new tool on pilotfish's own connectors is for super admins; on your project's, for whoever can edit it.
 
 ### Errors and retries
 

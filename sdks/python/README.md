@@ -243,8 +243,9 @@ view = pf.connectors.get_builder_session(s["id"])  # {"session", "messages", "ne
 ```
 
 Also `send_builder_message`, `answer_builder_approval`, `stop_builder_session`, and `list_skills` / `get_skill` (the
-skills the Builder works by, with the lessons they have learned). A repair or a new tool on pilotfish's own connectors
-is for super admins; on your project's, for whoever can edit it.
+skills the Builder works by, with the lessons they have learned). A `tool` message has the step's `line`, `ok` and
+`ms`. A repair or a new tool on pilotfish's own connectors is for super admins; on your project's, for whoever can
+edit it.
 
 ## Usage
 
