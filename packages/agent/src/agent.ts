@@ -3574,6 +3574,11 @@ export class Agent {
     await this.page.settle({ fast: true, since, expectAsync: true }).catch(() => undefined);
   }
 
+  /** Which document the agent's tab shows now: a new value after every load of another document (a redirect, a reload). */
+  get documentKey(): string {
+    return this.docKey();
+  }
+
   /** The address of the agent's current tab, secrets masked. */
   get currentUrl(): string {
     return this.secrets.scrub(this.page.url);
