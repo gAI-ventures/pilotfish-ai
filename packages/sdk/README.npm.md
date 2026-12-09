@@ -176,7 +176,8 @@ await pf.errands.setSchedule(errand.id, { rule: { repeat: "weekly", days: [1], t
 end). `dryRun: true` does every step of a write up to its final one and stops. `errands`: `list`, `get`, `create`,
 `update`, `delete`, `start`, `getRun`, `runs`, `run`, `approve`, `decline`, `cancel`, `getSchedule`, `setSchedule`
 and `deleteSchedule`. A call and each errand step are tasks, billed like one. A write step needs `approval`: `ask`
-(each run waits for a yes) or `pre_approved`. A schedule is refused (`409 not_ready`, with `blockers`) while a run
+(each run waits for a yes) or `pre_approved`. A schedule's `rule.repeat` is `once`, `hourly` (with `every`: 1, 2, 3,
+4, 6, 8 or 12 hours), `daily`, `weekdays`, `weekly` or `monthly`. A schedule is refused (`409 not_ready`, with `blockers`) while a run
 with nobody there could not finish. While a tool an errand uses needs repair, the errand lists it in `blocked` and is
 disabled (a run answers `409 errand_blocked`).
 Runs on one account's session (calls, tasks signed in to that site, errand steps) go one at a time, in the order they

@@ -1058,8 +1058,11 @@ export interface CodeFound {
 
 /** A reading tool's output and the page it was read on: a check sees pages left behind only through these and the notes. */
 export interface AgentRead {
-  /** "seen": a page as it stood after the executor's last action on it or look at it (its controls' states and text). */
-  tool: "query" | "get_text" | "extract" | "seen";
+  /**
+   * "seen": a page as it stood after the executor's last action on it or look at it (its controls' states and text).
+   * "site_tool": a site tool's data (its `url` names the tool): read with no page, so a check sees it only here.
+   */
+  tool: "query" | "get_text" | "extract" | "seen" | "site_tool";
   url: string;
   text: string;
   /** A query's expression or an extract's instruction (scrubbed, clipped). */
@@ -2420,10 +2423,10 @@ export class Agent {
    * that can see only the final page. Past READS_KEPT the oldest read of a page read again later goes first, so the
    * only read of a page left behind stays.
    */
-  private keepRead(tool: AgentRead["tool"], text: string, how = "", full = text): void {
+  private keepRead(tool: AgentRead["tool"], text: string, how = "", full = text, url = this.page.url): void {
     if (!text.trim()) return;
     this.lastRead = full.slice(0, LAST_READ_CHARS);
-    this.readLog.push({ tool, url: this.secrets.scrub(this.page.url), text: text.slice(0, READ_KEPT_CHARS), ...(how ? { how: this.secrets.scrub(how).replace(/\s+/g, " ").slice(0, 200) } : {}) });
+    this.readLog.push({ tool, url: this.secrets.scrub(url), text: text.slice(0, READ_KEPT_CHARS), ...(how ? { how: this.secrets.scrub(how).replace(/\s+/g, " ").slice(0, 200) } : {}) });
     if (this.readLog.length <= READS_KEPT) return;
     const again = this.readLog.findIndex((r, i) => this.readLog.some((o, j) => j > i && o.url === r.url));
     this.readLog.splice(Math.max(0, again), 1);
@@ -5431,8 +5434,9 @@ export class Agent {
           const r = await hook.call(tool, args).catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
           const text = this.secrets.scrub(r.text);
           if (!r.ok) return err(`site_tool ${tool} failed: ${text.slice(0, 600)}\nDo this part in the browser instead.`);
-          // Its data is kept for done's {{last_read}}, as a read's is.
-          this.lastRead = text.slice(0, LAST_READ_CHARS);
+          // Its data is kept as a read is: for done's {{last_read}}, and for the end check, which sees no page of it (9 Dec:
+          // the check is shown the final page and the reads, and a run that answered from a site tool showed neither).
+          this.keepRead("site_tool", text, `input ${JSON.stringify(args)}`.slice(0, 200), text, `site tool ${tool}`);
           return ok(text.length > 12_000 ? `${text.slice(0, 12_000)}\n… (cut; {{last_read}} in done holds it whole)` : text, `site_tool ${tool}: ok`);
         }
         case "note": {

@@ -400,15 +400,17 @@ class SavedTask(TypedDict, total=False):
 
 
 class ScheduleRule(TypedDict, total=False):
-    """When a schedule runs: ``repeat`` once (with ``date``), daily, weekdays, weekly (with ``days``, 1 = Monday) or
+    """When a schedule runs: ``repeat`` once (with ``date``), hourly (every ``every`` hours, 1, 2, 3, 4, 6, 8 or 12, from
+    ``time``'s hour at its minute, on ``days`` when given), daily, weekdays, weekly (with ``days``, 1 = Monday) or
     monthly (with ``day``, 1-28), at ``time`` (HH:MM) in ``tz``."""
 
-    repeat: Literal["once", "daily", "weekdays", "weekly", "monthly"]
+    repeat: Literal["once", "hourly", "daily", "weekdays", "weekly", "monthly"]
     time: str
     tz: str
     date: str
     days: List[int]
     day: int
+    every: int
 
 
 class Schedule(TypedDict, total=False):

@@ -490,14 +490,19 @@ export interface SavedTask {
   [key: string]: unknown;
 }
 
-/** When a schedule runs: `repeat` once (with `date`), daily, weekdays, weekly (with `days`, 1 = Monday) or monthly (with `day`, 1-28), at `time` (HH:MM) in `tz`. */
+/**
+ * When a schedule runs: `repeat` once (with `date`), hourly (at `time`'s minute, every `every` hours (1, 2, 3, 4, 6, 8
+ * or 12) from `time`'s hour, on `days` when given), daily, weekdays, weekly (with `days`, 1 = Monday) or monthly (with
+ * `day`, 1-28), at `time` (HH:MM) in `tz`.
+ */
 export interface ScheduleRule {
-  repeat: "once" | "daily" | "weekdays" | "weekly" | "monthly";
+  repeat: "once" | "hourly" | "daily" | "weekdays" | "weekly" | "monthly";
   time: string;
   tz: string;
   date?: string;
   days?: number[];
   day?: number;
+  every?: number;
 }
 
 export interface Schedule {
