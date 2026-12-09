@@ -150,7 +150,7 @@ Saved tasks and schedules live in your Personal project (a person's own key); an
 
 A connector is a site's typed tools: each runs fixed browser steps as your account on the site, with no model, and
 returns typed data (pilotfish's own for Reddit and LinkedIn; your own through the REST API). An errand chains tools
-and tasks, one step's output feeding the next, on demand or on a schedule.
+and tasks, one step's output feeding the next, on demand or on a schedule. A connector is on for you once you test it: every tool run once as your account (reads for real, writes as a dry run) and passed, in the app (Connectors → Test and enable) or with `POST /connectors/<slug>/tests`; until then its calls are refused with `connector_not_enabled`.
 
 ```ts
 const call = await pf.connectors.run("reddit", "list_top_posts", { community: "programming", window: "week", limit: 5 });
