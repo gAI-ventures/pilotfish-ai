@@ -441,6 +441,12 @@ export interface AgentOptions {
    * callable with `page_tool`, which joins the model's tool list the first time a page offers one. false: neither.
    */
   webmcp?: boolean;
+  /**
+   * The account's ready-made site tools (healthy connectors, enabled for it) this run may call with `site_tool`: `list`
+   * is the SITE TOOLS block the model reads (each tool's name, site, what it does and its input), `call` runs one on the
+   * run's own browser and returns its data or why it failed (the model then does that part in the browser).
+   */
+  siteTools?: { list: string; call: (tool: string, input: Record<string, unknown>) => Promise<{ ok: boolean; text: string }> };
   /** The tool name the PAGE TOOLS line tells the model to call (default "page_tool"; the open MCP: browser_page_tool). */
   pageToolCall?: string;
   /**
@@ -2303,6 +2309,7 @@ export class Agent {
     if (opts.enableQuery) for (const t of ["query", "collect"] as const) this.enabled.add(t);
     if (opts.enableFill) this.enabled.add("fill");
     if (opts.enableNotes) this.enabled.add("note");
+    if (opts.siteTools?.list) this.enabled.add("site_tool");
     if (opts.files && (opts.enableUpload || Object.keys(opts.files).length)) this.enabled.add("upload_file");
     // Output guard: a view of its own over the broker (a shared one is never switched or given this agent's callback).
     const broker = opts.secretBroker ?? new SecretBroker(opts.secrets);
@@ -2683,7 +2690,8 @@ export class Agent {
     return (
       (this.secrets.size ? `Available secrets (type as placeholders): ${this.secrets.names().map((n) => `{{${n}}}`).join(", ")}\n\n` : "") +
       (this.opts.mailbox ? `Codes and sign-in links emailed to ${this.opts.mailbox} are read for you: where a site lets you choose how to receive a code (email or text message), choose email to that address.\n\n` : "") +
-      (this.opts.files && Object.keys(this.opts.files).length ? `Files you can upload (upload_file): ${Object.keys(this.opts.files).join(", ")}\n\n` : "")
+      (this.opts.files && Object.keys(this.opts.files).length ? `Files you can upload (upload_file): ${Object.keys(this.opts.files).join(", ")}\n\n` : "") +
+      (this.opts.siteTools?.list ? `SITE TOOLS (call with site_tool; each returns its data in one call, so use one whenever it fits, and browse only for what none of them gives):\n${this.opts.siteTools.list}\n\n` : "")
     );
   }
 
@@ -5402,6 +5410,25 @@ export class Agent {
             },
             `upload ${names.join(", ")} to ${input["ref"]}`,
           );
+        }
+        case "site_tool": {
+          const hook = this.opts.siteTools;
+          if (!hook) return err("No site tools in this run.");
+          let args: Record<string, unknown>;
+          try {
+            const v = JSON.parse(String(input["input_json"] || "{}")) as unknown;
+            if (!v || typeof v !== "object" || Array.isArray(v)) return err("input_json must be a JSON object.");
+            args = v as Record<string, unknown>;
+          } catch {
+            return err("input_json is not valid JSON.");
+          }
+          const tool = String(input["tool"]);
+          const r = await hook.call(tool, args).catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
+          const text = this.secrets.scrub(r.text);
+          if (!r.ok) return err(`site_tool ${tool} failed: ${text.slice(0, 600)}\nDo this part in the browser instead.`);
+          // Its data is kept for done's {{last_read}}, as a read's is.
+          this.lastRead = text.slice(0, LAST_READ_CHARS);
+          return ok(text.length > 12_000 ? `${text.slice(0, 12_000)}\n… (cut; {{last_read}} in done holds it whole)` : text, `site_tool ${tool}: ok`);
         }
         case "note": {
           const text = this.secrets.scrub(String(input["text"])).slice(0, 2_000);
