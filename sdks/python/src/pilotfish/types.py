@@ -175,6 +175,16 @@ class Cost(TypedDict, total=False):
     totalUsd: float
 
 
+class SessionWait(TypedDict, total=False):
+    """A task waiting for another run on the same account's session: it starts by itself when the runs before it end."""
+
+    reason: Literal["session_busy"]
+    site: str
+    since: int
+    ahead: int
+    message: str
+
+
 class Task(TypedDict, total=False):
     """A task (a job) as the API shows it."""
 
@@ -199,6 +209,7 @@ class Task(TypedDict, total=False):
     cost: Cost
     control: Optional[str]
     live: Optional[Dict[str, Any]]
+    waiting: SessionWait
 
 
 class TaskEvent(TypedDict, total=False):

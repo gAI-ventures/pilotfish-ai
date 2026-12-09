@@ -179,6 +179,8 @@ and `deleteSchedule`. A call and each errand step are tasks, billed like one. A 
 (each run waits for a yes) or `pre_approved`. A schedule is refused (`409 not_ready`, with `blockers`) while a run
 with nobody there could not finish. While a tool an errand uses needs repair, the errand lists it in `blocked` and is
 disabled (a run answers `409 errand_blocked`).
+Runs on one account's session (calls, tasks signed in to that site, errand steps) go one at a time, in the order they
+came: a waiting one's `tasks.get(id).waiting` says so (`{ site, ahead, message }`), and it starts by itself.
 
 Claude builds and repairs connectors in pilotfish's Builder, watched live in the app (`session.appUrl`):
 

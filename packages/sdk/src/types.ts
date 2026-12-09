@@ -277,7 +277,20 @@ export interface Task {
   cost?: Cost;
   control?: string | null;
   live?: { sessionId: string; viewToken: string; controlToken?: string; shareUrl: string } | null;
+  /** GET /jobs/:id: waiting in line for an account's session on a site another run is using (first come, first served). */
+  waiting?: SessionWait;
   [key: string]: unknown;
+}
+
+/** A task waiting for another run on the same account's session: it starts by itself when the runs before it end. */
+export interface SessionWait {
+  reason: "session_busy";
+  site: string;
+  /** When it joined the line (ms since the epoch). */
+  since: number;
+  /** Runs before it in the line. */
+  ahead: number;
+  message: string;
 }
 
 /** One of a task's events (steps, questions, files…). */
