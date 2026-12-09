@@ -32,6 +32,18 @@ describe("classifyLoad: every failed load in one place", () => {
     expect(v.owner).toBe(transient ? "harness" : "model");
   });
 
+  it("a certificate from no trusted authority through the paid exit is the exit's: another route, reloaded at most twice; direct it stays the site's", () => {
+    for (const errorText of ["net::ERR_CERT_AUTHORITY_INVALID", "net::ERR_CERT_COMMON_NAME_INVALID"]) {
+      const exit = classifyLoad({ url, errorText, viaExit: true });
+      expect([exit.kind, exit.transient, exit.route, exit.maxReloads, exit.owner]).toEqual(["cert", true, true, 2, "harness"]);
+      expect(exit.what).toContain("the proxy's exit did not pass the site's certificate through");
+      const direct = classifyLoad({ url, errorText });
+      expect([direct.kind, direct.transient, direct.route, direct.owner]).toEqual(["cert", false, false, "model"]);
+    }
+    // An expired or revoked certificate is the site's on either route.
+    expect(classifyLoad({ url, errorText: "net::ERR_CERT_DATE_INVALID", viaExit: true }).route).toBe(false);
+  });
+
   it.each([
     [200, "ok", "none"],
     [301, "ok", "none"],

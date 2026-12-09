@@ -518,6 +518,11 @@ export interface AgentOptions {
    * itself; the executor never retries a dead exit (load-health.ts). Absent: the failure gets the reload ladder only.
    */
   recoverRoute?(failure: { url: string; host: string; site: string; what: string }): Promise<string | null>;
+  /**
+   * Whether loads of `host` go out through the paid proxy's exit now. A certificate error on such a load is the exit's
+   * (load-health.ts `viaExit`) and gets `recoverRoute`; absent, every certificate error is the site's.
+   */
+  exitHost?(host: string): boolean;
   /** Keep the host's traffic flowing while a person works in the live view (a hold waits). */
   suspendTraffic?(reason: string): void;
   /** End suspendTraffic. */
@@ -3988,7 +3993,7 @@ export class Agent {
   /** What a load came to, for `classifyLoad`: its status or network failure, the proxy's own code, a blank page, a site's failure line. */
   private loadFacts(load: DocumentLoad, snap: Snapshot): LoadFacts {
     const failed = load.errorText && !load.canceled && !canceledLoad(load.errorText) ? load.errorText : undefined;
-    const facts: LoadFacts = { url: load.url, ...(failed ? { errorText: failed } : {}), ...(load.status !== undefined ? { status: load.status } : {}), ...(load.proxyError ? { proxyError: load.proxyError } : {}) };
+    const facts: LoadFacts = { url: load.url, ...(failed ? { errorText: failed } : {}), ...(load.status !== undefined ? { status: load.status } : {}), ...(load.proxyError ? { proxyError: load.proxyError } : {}), ...(failed && this.opts.exitHost?.(safeHost(load.url)) ? { viaExit: true } : {}) };
     if (failed || load.proxyError || (load.status !== undefined && load.status >= 400)) return facts;
     let text = "";
     try {
@@ -5135,7 +5140,15 @@ export class Agent {
                 // Banners on the new page are closed by the late-popup pass on the evidence snapshot:
                 // a snapshot here as well would cost a second capture of a page that is still busy.
               } else {
-                const nav = await this.page.navigate(url, { waitUntil: "load" });
+                // A load that failed in the network goes to the same reload ladder (a connector's compiled run has no
+                // fast settle: 9 Dec, a dead or intercepting exit failed its call on the first try, never another route).
+                const nav = await this.page.navigate(url, { waitUntil: "load" }).catch((e: unknown) => {
+                  if (e instanceof ActionError && e.code === "navigation_failed" && !canceledLoad(String(e.details?.["errorText"] ?? ""))) {
+                    navError = e;
+                    return undefined;
+                  }
+                  throw e;
+                });
                 status = nav?.status;
                 this.navTimings = { ...(nav?.timings?.commitMs !== undefined ? { commit: nav.timings.commitMs } : {}), ...(nav?.timings?.dclMs !== undefined ? { dcl: nav.timings.dclMs } : {}) };
               }

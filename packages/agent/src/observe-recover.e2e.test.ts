@@ -3,6 +3,11 @@
 // a 503 that passes, one that does not, a blank page, a page the proxy forwarder answered, and a crashed renderer.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import type Anthropic from "@anthropic-ai/sdk";
 import { launch, PROXY_ERROR_HEADER, type Browser, type Page } from "@pilotfish/browser";
@@ -55,12 +60,22 @@ function refOf(seen: string, label: string): string {
 
 const done = (result = "ok"): Call[] => [{ name: "done", input: { success: true, result } }];
 
+/** A self-signed certificate (openssl), or null when openssl is not on the PATH: what an exit that intercepts TLS shows. */
+function selfSigned(): { key: Buffer; cert: Buffer } | null {
+  const dir = mkdtempSync(join(tmpdir(), "pf-cert-"));
+  const r = spawnSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=localhost"], { stdio: "ignore" });
+  if (r.status !== 0) return null;
+  return { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) };
+}
+
 describe.skipIf(!E2E)("observations and recovery from failed loads (scripted model)", () => {
   let browser: Browser;
   let server: Server;
   let port = 0;
   let A = ""; // http://localhost:<port>
   let B = ""; // http://127.0.0.1:<port>: another site
+  let secure: HttpsServer | undefined;
+  let S = ""; // https://localhost:<port>, a certificate no authority signed (what an intercepting exit shows); "" without openssl
   const hits = new Map<string, number>();
   const hit = (path: string) => {
     const n = (hits.get(path) ?? 0) + 1;
@@ -141,12 +156,23 @@ describe.skipIf(!E2E)("observations and recovery from failed loads (scripted mod
     port = (server.address() as AddressInfo).port;
     A = `http://localhost:${port}`;
     B = `http://127.0.0.1:${port}`;
+    const tls = selfSigned();
+    if (tls) {
+      secure = createHttpsServer(tls, (req, res) => {
+        hit(`tls:${(req.url ?? "/").split("?")[0]}`);
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(html("Account", `<h1>Your account page</h1><p>${"Signed-in content. ".repeat(20)}</p>`));
+      });
+      await new Promise<void>((r) => secure!.listen(0, "127.0.0.1", () => r()));
+      S = `https://localhost:${(secure.address() as AddressInfo).port}`;
+    }
     browser = await launch({ headless: true });
   }, 60_000);
 
   afterAll(async () => {
     await browser?.close();
     server?.close();
+    secure?.close();
   });
 
   async function freshPage(at = `${A}/home`): Promise<Page> {
@@ -272,6 +298,54 @@ describe.skipIf(!E2E)("observations and recovery from failed loads (scripted mod
     expect(seen[1]).toContain("switched to a new exit IP and loaded it again");
     expect(seen[1]).toContain("Through the new exit");
     await page.close();
+  });
+
+  // 9 Dec, live: a connector's compiled run (no fast settle) failed every call on one profile's sticky exit with
+  // net::ERR_CERT_AUTHORITY_INVALID while the same site loaded on another exit; the navigate threw, nothing was retried.
+  it("a certificate no authority signed, through the paid exit, is the exit's: a new route and the page loads; direct it stays the site's", async (ctx) => {
+    if (!S) return ctx.skip();
+    const port = new URL(S).port;
+    // Direct (not through the exit): the site's own certificate, never another route; one line for the model.
+    {
+      const page = await freshPage();
+      const routed: string[] = [];
+      const { client, seen } = scripted([() => [{ name: "navigate", input: { url: `https://localhost:${port}/account` } }], () => done("The page's certificate is not valid.")]);
+      await agentFor(page, client, {
+        fastSettle: false,
+        exitHost: () => false,
+        recoverRoute: async (f) => {
+          routed.push(f.what);
+          return "a new exit IP";
+        },
+      }).run("Open the account page.");
+      expect(routed).toEqual([]);
+      expect(seen[1]).toContain("certificate or secure connection is not valid");
+      expect(seen[1]).not.toContain("Your account page");
+      await page.close();
+    }
+    // Through the exit, with and without the fast settle (a connector's compiled run has none). A host each: Chrome keeps
+    // a certificate it was told to take for the host it took it on.
+    for (const [fast, host] of [[false, "localhost"], [true, "127.0.0.1"]] as const) {
+      const page = await freshPage();
+      const routed: string[] = [];
+      const { client, seen } = scripted([() => [{ name: "navigate", input: { url: `https://${host}:${port}/account` } }], () => done()]);
+      const r = await agentFor(page, client, {
+        fastSettle: fast,
+        exitHost: (h) => h === host,
+        // The new exit does not intercept: Chrome now takes the site's certificate.
+        recoverRoute: async (f) => {
+          routed.push(f.what);
+          await page.session.send("Security.setIgnoreCertificateErrors", { ignore: true });
+          return "a new exit IP";
+        },
+      }).run("Open the account page.");
+      await page.session.send("Security.setIgnoreCertificateErrors", { ignore: false }).catch(() => undefined);
+      expect(r.success).toBe(true);
+      expect(routed).toEqual([expect.stringMatching(/the proxy's exit did not pass the site's certificate through \(net::ERR_CERT_(AUTHORITY|COMMON_NAME)_INVALID\)/)]);
+      expect(seen[1]).toContain("switched to a new exit IP and loaded it again");
+      expect(seen[1]).toContain("Your account page");
+      await page.close();
+    }
   });
 
   it("a POST whose answer the page never reads costs the click no settle time and leaves nothing pending on later pages", async () => {

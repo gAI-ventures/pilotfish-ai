@@ -48,6 +48,8 @@ export interface LoadFacts {
   blank?: boolean;
   /** A site's own failure message on the page (repeat-failure.ts `failureLines`), when there is one. */
   failure?: string;
+  /** The load went out through the paid proxy's exit (`AgentOptions.exitHost`): a certificate it fails is the exit's. */
+  viaExit?: boolean;
 }
 
 export interface LoadVerdict {
@@ -98,6 +100,9 @@ const NET = {
   connection: /ERR_(CONNECTION_(RESET|CLOSED|ABORTED|FAILED)|EMPTY_RESPONSE|NETWORK_(CHANGED|IO_SUSPENDED)|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|SOCKET_NOT_CONNECTED|INCOMPLETE_CHUNKED_ENCODING|CONTENT_LENGTH_MISMATCH|CONNECTION_REFUSED)\b/,
   tlsFlaky: /ERR_SSL_PROTOCOL_ERROR\b/,
   cert: /ERR_(CERT_[A-Z_]+|SSL_[A-Z_]+|BAD_SSL_CLIENT_AUTH_CERT)\b/,
+  // A certificate from no trusted authority, or for another name: what a network that intercepts TLS (a proxy
+  // exit's own network, a captive portal) shows for a site whose real certificate is fine.
+  intercepted: /ERR_CERT_(AUTHORITY_INVALID|COMMON_NAME_INVALID)\b/,
   http2: /ERR_(HTTP2_[A-Z_]+|QUIC_[A-Z_]+|SPDY_[A-Z_]+)\b/,
   redirects: /ERR_TOO_MANY_REDIRECTS\b/,
   blocked: /ERR_(BLOCKED_BY_[A-Z_]+|UNSAFE_PORT|UNSAFE_REDIRECT|DISALLOWED_URL_SCHEME|INVALID_URL|FILE_NOT_FOUND|ACCESS_DENIED|INVALID_RESPONSE)\b/,
@@ -131,6 +136,11 @@ export function classifyLoad(f: LoadFacts): LoadVerdict {
     if (NET.connection.test(err)) return verdict("connection", `the connection failed${code}`, { transient: true });
     if (NET.http2.test(err)) return verdict("http2", `the server broke off the page${code}`, { transient: true, maxReloads: 1 });
     if (NET.tlsFlaky.test(err)) return verdict("tls", `the secure connection failed${code}`, { transient: true, maxReloads: 1 });
+    // Through the paid exit, a site's certificate from no trusted authority (or for another name) is the exit's network
+    // intercepting TLS, never the site (9 Dec, live: every load of a signed-in site failed so on one profile's sticky exit
+    // while the same site loaded on another exit a minute later). Another exit is the fix, as for a dead one; reloaded
+    // twice at most, so a held (signed-in) exit gets its one new IP on the second failure (recoverRoute).
+    if (f.viaExit && NET.intercepted.test(err)) return verdict("cert", `the proxy's exit did not pass the site's certificate through${code}`, { transient: true, maxReloads: 2, route: true });
     if (NET.cert.test(err)) return verdict("cert", `the site's certificate or secure connection is not valid${code}`, { hint: "Do not try to get around it; use another source or report it." });
     if (NET.redirects.test(err)) return verdict("redirects", `the site sends the page round in a redirect loop${code}`, { hint: "Open the site's home page and reach the page through its links." });
     if (NET.blocked.test(err)) return verdict("blocked", `the browser refused the page${code}`, { hint: "Use another address or source." });
