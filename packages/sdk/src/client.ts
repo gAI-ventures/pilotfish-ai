@@ -497,14 +497,14 @@ export class Connectors {
     }
   }
   /**
-   * Ask Claude to repair one of a connector's tools (one marked needs_repair). A session first runs quick fixes, then
-   * Claude by the repair-tool skill. pilotfish's own connectors: super admins only; your project's: whoever can edit it.
+   * Ask pilotfish's Builder to repair one of a connector's tools (one marked needs_repair). A session first runs quick
+   * fixes, then the Builder by the repair-tool skill. pilotfish's own connectors: super admins only; your project's: whoever can edit it.
    * 409 `repair_running` or `paused`.
    */
   async repairTool(ref: string, tool: string, o: { message?: string } = {}): Promise<BuilderSession> {
     return (await this.c.request<{ session: BuilderSession }>("POST", `/connectors/${enc(ref)}/tools/${enc(tool)}/repair`, { body: o })).session;
   }
-  /** Ask Claude to build a new tool on a connector (same permissions as repairTool). */
+  /** Ask pilotfish's Builder to build a new tool on a connector (same permissions as repairTool). */
   async addTool(ref: string, o: { message: string; identity?: string; login?: string }): Promise<BuilderSession> {
     return (await this.c.request<{ session: BuilderSession }>("POST", `/connectors/${enc(ref)}/tools`, { body: o })).session;
   }

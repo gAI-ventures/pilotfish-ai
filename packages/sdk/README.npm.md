@@ -183,7 +183,7 @@ disabled (a run answers `409 errand_blocked`).
 Runs on one account's session (calls, tasks signed in to that site, errand steps) go one at a time, in the order they
 came: a waiting one's `tasks.get(id).waiting` says so (`{ site, ahead, message }`), and it starts by itself.
 
-Claude builds and repairs connectors in pilotfish's Builder, watched live in the app (`session.appUrl`):
+pilotfish's Builder builds and repairs connectors in a session you can watch live in the app (`session.appUrl`):
 
 ```ts
 const s = await pf.connectors.repairTool("my-site", "list_items", { message: "the list moved" }); // a tool that needs repair
