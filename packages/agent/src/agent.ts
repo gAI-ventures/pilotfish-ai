@@ -3587,6 +3587,12 @@ export class Agent {
     return this.docKey();
   }
 
+  /** Whether the tab is still loading: its document, or requests the page started still on their way. */
+  async stillLoading(): Promise<boolean> {
+    const s = await this.page.loadState();
+    return s.readyState !== "complete" || s.pendingRequests > 0;
+  }
+
   /** The address of the agent's current tab, secrets masked. */
   get currentUrl(): string {
     return this.secrets.scrub(this.page.url);
