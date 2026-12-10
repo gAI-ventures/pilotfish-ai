@@ -1,5 +1,5 @@
 // @pilotfish/agent — Claude-driven browser agent with evidence-returning tools.
-export { Agent, QUESTION_SYSTEM, ACCEPT_ALL_REFUSAL, askModeNote } from "./agent.js";
+export { Agent, QUESTION_SYSTEM, ACCEPT_ALL_REFUSAL, askModeNote, siteToolsFirstLines, type SiteToolRun, type SiteToolsFirst } from "./agent.js";
 export { TOP_LAPS, narration, TOOL_MARKUP, answeredBefore, questionWords, BLANK_NOTE, PAGE_NOTE_TOOLS } from "./agent.js";
 export { EMAILED_CODE, TEXTED_CODE } from "./agent.js";
 export { locateIn, type Locator } from "./agent.js";

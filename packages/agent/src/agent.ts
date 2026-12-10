@@ -446,7 +446,15 @@ export interface AgentOptions {
    * is the SITE TOOLS block the model reads (each tool's name, site, what it does and its input), `call` runs one on the
    * run's own browser and returns its data or why it failed (the model then does that part in the browser).
    */
-  siteTools?: { list: string; call: (tool: string, input: Record<string, unknown>) => Promise<{ ok: boolean; text: string }> };
+  siteTools?: {
+    list: string;
+    call: (tool: string, input: Record<string, unknown>) => Promise<{ ok: boolean; text: string }>;
+    /**
+     * The connector check's calls, made by the harness before the first model turn (`siteToolCheck`): their data opens
+     * the executor's first message and is kept with its reads, so the end check sees it. Never called again by the model.
+     */
+    first?: SiteToolsFirst;
+  };
   /** The tool name the PAGE TOOLS line tells the model to call (default "page_tool"; the open MCP: browser_page_tool). */
   pageToolCall?: string;
   /**
@@ -944,6 +952,42 @@ export function pickedOf(raw: unknown, scrub: (t: string) => string = (t) => t):
 export interface ChecklistItem {
   text: string;
   status: "open" | "found" | "done" | "blocked" | "not_offered";
+}
+
+/** A site tool the connector check called before the run's first model turn: what it was given and what it returned. */
+export interface SiteToolRun {
+  tool: string;
+  input: Record<string, unknown>;
+  ok: boolean;
+  /** Its data (JSON), or why it failed. */
+  text: string;
+}
+
+/** The connector check's verdict once its calls ran: whether their data is the whole task or a part of it. */
+export interface SiteToolsFirst {
+  covers: "all" | "part";
+  why: string;
+  calls: SiteToolRun[];
+}
+
+/** All of a connector check's data a first message carries; past it each call's share is cut (`{{last_read}}` has it whole). */
+const FIRST_TOOLS_CHARS = 12_000;
+
+/** The CONNECTOR CHECK block of an executor's first message: each call made for it, its data or why it failed, and what is left. */
+export function siteToolsFirstLines(first: SiteToolsFirst | undefined): string {
+  if (!first?.calls.length) return "";
+  const share = Math.max(1_500, Math.floor(FIRST_TOOLS_CHARS / first.calls.length));
+  const lines = first.calls.map((c) => {
+    const head = `- ${c.tool} ${JSON.stringify(c.input)}`;
+    if (!c.ok) return `${head} failed: ${c.text.slice(0, 300)}`;
+    return `${head} returned:\n${c.text.length > share ? `${c.text.slice(0, share)}\n… (cut; {{last_read}} in done holds the last of them whole)` : c.text}`;
+  });
+  const failed = first.calls.some((c) => !c.ok);
+  const all = first.covers === "all" && !failed;
+  const next = all
+    ? "Their data is everything the task asks for: answer from it, and open a page only for something the task asks that it does not hold."
+    : `${first.covers === "all" ? "Their data was to be all the task asks for" : "Their data is part of what the task asks for"}: use it, and do only the rest${failed ? " (a call that failed: do that part on the site's pages instead)" : ""}.`;
+  return `CONNECTOR CHECK (these site tools were already called for this task before your first turn; do not call them again):\n${lines.join("\n")}\n${next}\n\n`;
 }
 
 export type StepEvent =
@@ -2346,6 +2390,14 @@ export class Agent {
       const site = siteOf(g.site) || g.site;
       if (!this.givenSignIn.has(site) && g.names.length) this.givenSignIn.set(site, { way: g.way, names: [...g.names], told: 0, ...(g.firstStep ? { firstStep: true } : {}) });
     }
+    // The connector check's data, as if this executor had read it: the end check sees it, though no page of it was open.
+    // The connector check's data, as the site_tool call keeps its own: hidden secrets first, then a read for the end check
+    // and done's {{last_read}}.
+    for (const c of opts.siteTools?.first?.calls ?? []) {
+      if (!c.ok) continue;
+      const text = this.secrets.scrub(c.text);
+      this.keepRead("site_tool", text, `input ${JSON.stringify(c.input)}`.slice(0, 200), text, `site tool ${c.tool}`);
+    }
   }
 
   /** Raise the run's step limit by `n` (a task in parts: each later part gets steps of its own). */
@@ -2699,7 +2751,8 @@ export class Agent {
       (this.secrets.size ? `Available secrets (type as placeholders): ${this.secrets.names().map((n) => `{{${n}}}`).join(", ")}\n\n` : "") +
       (this.opts.mailbox ? `Codes and sign-in links emailed to ${this.opts.mailbox} are read for you: where a site lets you choose how to receive a code (email or text message), choose email to that address.\n\n` : "") +
       (this.opts.files && Object.keys(this.opts.files).length ? `Files you can upload (upload_file): ${Object.keys(this.opts.files).join(", ")}\n\n` : "") +
-      (this.opts.siteTools?.list ? `SITE TOOLS (call with site_tool; each returns its data in one call, so use one whenever it fits, and browse only for what none of them gives):\n${this.opts.siteTools.list}\n\n` : "")
+      (this.opts.siteTools?.list ? `SITE TOOLS (call with site_tool; each returns its data in one call, so use one whenever it fits, and browse only for what none of them gives):\n${this.opts.siteTools.list}\n\n` : "") +
+      this.secrets.scrub(siteToolsFirstLines(this.opts.siteTools?.first))
     );
   }
 

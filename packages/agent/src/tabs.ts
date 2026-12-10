@@ -30,6 +30,8 @@ export class TabManager {
   dialogPolicy: DialogHandler | null = null;
   /** Until when a new tab without an opener link (rel=noopener) counts as opened by our action. */
   private unlinkedUntil = 0;
+  /** Harness work in a tab of its own under way (`aside`): a tab with no opener link is that tab, never the run's. */
+  private asides = 0;
 
   /** Targets that existed before this session started (the browser's initial tab may finish attaching late). */
   private readonly preexisting: Set<string>;
@@ -79,7 +81,7 @@ export class TabManager {
       page.browser.root.on("Target.targetCreated", (e) => {
         const t = e.targetInfo;
         if (t.type !== "page" || this.preexisting.has(t.targetId)) return;
-        const ours = t.openerId ? this.tabs.some((x) => x.page.targetId === t.openerId) : !this.openerOnly && Date.now() <= this.unlinkedUntil && t.browserContextId === this.tabs[0]?.page.targetInfo.browserContextId;
+        const ours = t.openerId ? this.tabs.some((x) => x.page.targetId === t.openerId) : !this.openerOnly && !this.asides && Date.now() <= this.unlinkedUntil && t.browserContextId === this.tabs[0]?.page.targetInfo.browserContextId;
         if (ours) this.opening.set(t.targetId, Date.now());
       }),
       page.browser.root.on("Target.targetDestroyed", (e) => this.opened(e.targetId)),
@@ -110,6 +112,19 @@ export class TabManager {
     });
   }
 
+  /**
+   * Run harness work that opens a tab of its own in this browser (a connector's site tool, jobs.ts): a tab opened with
+   * no opener link meanwhile is not the run's, so the agent never follows it, even in an action's tab window.
+   */
+  async aside<T>(fn: () => Promise<T>): Promise<T> {
+    this.asides++;
+    try {
+      return await fn();
+    } finally {
+      this.asides--;
+    }
+  }
+
   /** Mark the span of one of our own actions: tabs opening without an opener link in it are ours. */
   expectTabs(ms: number): void {
     this.unlinkedUntil = Date.now() + ms;
@@ -135,7 +150,7 @@ export class TabManager {
   private adopts(p: Page): boolean {
     if (this.preexisting.has(p.targetId)) return false;
     if (p.openerId && this.tabs.some((t) => t.page.targetId === p.openerId)) return true;
-    if (this.openerOnly) return false;
+    if (this.openerOnly || this.asides) return false;
     const ctx = this.tabs[0]?.page.targetInfo.browserContextId;
     return !p.openerId && Date.now() <= this.unlinkedUntil && p.targetInfo.browserContextId === ctx;
   }

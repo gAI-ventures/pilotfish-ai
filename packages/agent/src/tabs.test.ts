@@ -79,3 +79,25 @@ describe("tab table: the current tab's changes and the front tab (29 Nov)", () =
     tabs.dispose();
   });
 });
+
+describe("a tab the harness opens for itself (10 Dec)", () => {
+  it("is never the run's, even in an action's tab window; one opened by a page of ours still is", async () => {
+    const b = fakeBrowser();
+    const tabs = new TabManager(b.first);
+    tabs.expectTabs(60_000);
+    const own = await tabs.aside(async () => b.open("tool"));
+    expect(tabs.pages().map((p) => p.targetId)).toEqual(["a"]);
+    // Outside aside, the same unlinked tab in the window is the run's, as before.
+    b.close(own);
+    b.open("late");
+    expect(tabs.pages().map((p) => p.targetId)).toEqual(["a", "late"]);
+    // A popup a tab of ours opens during aside is still followed.
+    await tabs.aside(async () => b.open("popup", "a"));
+    expect(tabs.pages().map((p) => p.targetId)).toContain("popup");
+    // A failing aside leaves the tracker as it was.
+    await expect(tabs.aside(async () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    b.open("after");
+    expect(tabs.pages().map((p) => p.targetId)).toContain("after");
+    tabs.dispose();
+  });
+});
