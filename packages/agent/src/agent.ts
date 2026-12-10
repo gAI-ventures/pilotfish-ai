@@ -970,8 +970,24 @@ export interface SiteToolsFirst {
   calls: SiteToolRun[];
 }
 
+/** Tools that may change a site (input, a page's own tool, page JS): after one, data read earlier may be out of date. */
+const PAGE_INPUT: ReadonlySet<ToolName> = new Set<ToolName>(["click", "type", "press", "select_option", "run_js", "fill", "upload_file", "click_xy", "drag", "type_text", "choose", "page_tool"]);
+
 /** All of a connector check's data a first message carries; past it each call's share is cut (`{{last_read}}` has it whole). */
 const FIRST_TOOLS_CHARS = 12_000;
+
+/** A JSON value written with its objects' keys in order: two inputs that differ only in key order are the same call. */
+function sortedJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(sortedJson).join(",")}]`;
+  if (v && typeof v === "object") return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${sortedJson((v as Record<string, unknown>)[k])}`).join(",")}}`;
+  return JSON.stringify(v) ?? "null";
+}
+
+/** The connector check's call that is this site_tool call (the same tool and input) and returned data, if any. */
+export function checkMade(first: SiteToolsFirst | undefined, tool: string, input: Record<string, unknown>): SiteToolRun | undefined {
+  const want = sortedJson(input);
+  return first?.calls.find((c) => c.ok && c.tool === tool && sortedJson(c.input) === want);
+}
 
 /** The CONNECTOR CHECK block of an executor's first message: each call made for it, its data or why it failed, and what is left. */
 export function siteToolsFirstLines(first: SiteToolsFirst | undefined): string {
@@ -1477,6 +1493,8 @@ export function answeredBefore(question: string, answered: ReadonlyArray<{ quest
 
 export interface RunShared {
   signedIn: Set<string>;
+  /** An input action (a click, typing, a form, a page's own tool) was taken in this run: data read before it may be out of date. */
+  acted?: boolean;
   /** Each site's sign-in in this run (the way chosen, the identifier typed, a code on its way): `SignInFlows`. */
   signIn?: SignInFlows;
   /** The logins the person gave on a sign-in question in this run, by site, as placeholders (`Agent.givenSignIn`): no executor asks again. */
@@ -4423,6 +4441,8 @@ export class Agent {
     // `query` runs page JS (held to reading: a world of its own and writes blocked, see its case) and goes
     // through the policy gate too: at least the host-allowlist/private-network checks apply.
     const affecting: ToolName[] = ["navigate", "click", "type", "press", "select_option", "run_js", "query", "collect", "fill", "upload_file", "click_xy", "drag", "type_text", "choose", "page_tool"];
+    // Anything that may change a site (not a page load or a read) makes earlier data possibly out of date for the run.
+    if (PAGE_INPUT.has(name)) this.shared.acted = true;
     // A page's own tool (WebMCP) is judged by its name, and by what it says it does when the page marks it
     // consequential; a form tool that only fills its form is judged when its submit button is clicked.
     let pageTool: PageTool | undefined;
@@ -5503,6 +5523,14 @@ export class Agent {
             return err("input_json is not valid JSON.");
           }
           const tool = String(input["tool"]);
+          // The connector check made this very call before the first turn and nothing on a page has changed since (no
+          // input action in the run): its data again, with no second run of the tool (10 Dec, live: a part task's
+          // executor called the check's list tool again after opening the article, 3.7 s for the same data).
+          const made = this.shared.acted ? undefined : checkMade(hook.first, tool, args);
+          if (made) {
+            const again = this.secrets.scrub(made.text);
+            return ok(`(The connector check made this call for this task before your first turn, and nothing has been changed on a page since: its data, as in CONNECTOR CHECK. Do not call it again.)\n${again.length > 12_000 ? `${again.slice(0, 12_000)}\n… (cut; {{last_read}} in done holds it whole)` : again}`, `site_tool ${tool}: ok (the connector check's data)`);
+          }
           const r = await hook.call(tool, args).catch((e: unknown) => ({ ok: false, text: e instanceof Error ? e.message : String(e) }));
           const text = this.secrets.scrub(r.text);
           if (!r.ok) return err(`site_tool ${tool} failed: ${text.slice(0, 600)}\nDo this part in the browser instead.`);
