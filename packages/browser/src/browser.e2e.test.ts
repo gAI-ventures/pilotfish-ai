@@ -3,6 +3,7 @@
 // cross-origin OOPIF via a second port, dialogs, slow XHR, overlays).
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { launch, type Browser, type Page, ActionError } from "./index.js";
@@ -176,6 +177,28 @@ describe.skipIf(!E2E)("browser e2e", () => {
       await p.close().catch(() => undefined);
       flaky.close();
     }
+  }, 30_000);
+
+  it("close(): onExited runs once Chrome has exited, before the cleanups and the profile directory's removal (11 Dec)", async () => {
+    const b = await launch({ headless: true });
+    const proc = b.launched!.process;
+    const dir = b.launched!.userDataDir;
+    const order: string[] = [];
+    b.addCleanup(async () => {
+      order.push("cleanup");
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    let state = "";
+    await b.close({
+      onExited: () => {
+        state = proc.exitCode !== null || proc.signalCode !== null ? "exited" : "still running";
+        order.push("exited");
+        order.push(existsSync(dir) ? "profile there" : "profile gone");
+      },
+    });
+    expect(order).toEqual(["exited", "profile there", "cleanup"]);
+    // On Windows Chrome's own quit can outlast the close's wait (a process already quitting refuses to be killed).
+    if (process.platform !== "win32") expect(state).toBe("exited");
   }, 30_000);
 
   it("launches without automation flags and reports a version", async () => {

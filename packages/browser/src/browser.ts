@@ -515,18 +515,27 @@ export class Browser {
    * what we set on our tabs (scripts, blocking, emulation) goes too. The browser, its windows and every tab stay
    * open; close the tabs you opened first if they should not stay.
    */
-  async disconnect(): Promise<void> {
+  async disconnect(o: { onExited?: () => unknown } = {}): Promise<void> {
     if (this.cleanedUp) return;
     this.cleanedUp = true;
     this.connection.close("disconnected by client");
     for (const f of this.contextForwarders.values()) await f.close().catch(() => undefined);
     this.contextForwarders.clear();
+    await Promise.resolve()
+      .then(() => o.onExited?.())
+      .catch(() => undefined);
     for (const fn of this.cleanups.splice(0)) await Promise.resolve(fn()).catch(() => undefined);
   }
 
-  async close(): Promise<void> {
+  /**
+   * Close the browser: Chrome is asked to quit (killed after 3 s), then the cleanups run and a profile directory of our
+   * own is removed. `onExited` runs once Chrome has exited, before the cleanups: what waits only for the browser to be
+   * gone (the next run on the same saved session) need not wait for them too (a cleanup that copies files out of the
+   * profile to a shared disk takes seconds there).
+   */
+  async close(o: { onExited?: () => unknown } = {}): Promise<void> {
     // A person's own browser (connect with ownTabsOnly) is never closed by us: we only let go of it.
-    if (this.options.ownTabsOnly) return this.disconnect();
+    if (this.options.ownTabsOnly) return this.disconnect(o);
     // Clean up exactly once, but DO clean up even after a crash: when Chrome dies the connection's
     // onClose sets closedReason, and returning here on that would leak the proxy forwarders, the temp
     // profile dir and (if it is still alive) the process, once per crash.
@@ -546,13 +555,18 @@ export class Browser {
     const proc = this.launched?.process;
     if (proc && proc.exitCode === null) {
       await new Promise<void>((resolve) => {
+        // Killed after 3 s, and a kill that went through is awaited up to 2 s more, so what runs next (onExited, the
+        // profile's removal) finds the process gone. Windows refuses to kill a process already quitting (Chrome's own
+        // quit there can take seconds more): that one is not waited for.
         const t = setTimeout(() => {
+          let sent = false;
           try {
-            proc.kill("SIGKILL");
+            sent = proc.kill("SIGKILL");
           } catch {
             /* ignore */
           }
-          resolve();
+          if (sent) setTimeout(resolve, 2_000);
+          else resolve();
         }, 3_000);
         proc.once("exit", () => {
           clearTimeout(t);
@@ -562,6 +576,9 @@ export class Browser {
     }
     for (const f of this.contextForwarders.values()) await f.close().catch(() => undefined);
     this.contextForwarders.clear();
+    await Promise.resolve()
+      .then(() => o.onExited?.())
+      .catch(() => undefined);
     for (const fn of this.cleanups.splice(0)) await Promise.resolve(fn()).catch(() => undefined);
     if (this.launched?.ownsUserDataDir) {
       // On Windows, Chrome's helper processes hold profile files for a moment after the main one exits, so
