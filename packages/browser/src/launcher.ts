@@ -92,6 +92,16 @@ export interface LaunchOptions {
    */
   webmcp?: boolean;
   /**
+   * Chrome's simple cache backend (one file per HTTP cache entry) on every platform: Linux's own default, taken on
+   * Windows and macOS by a feature flag, for a caller that reads or seeds the HTTP cache's files.
+   */
+  simpleCache?: boolean;
+  /**
+   * Called once the profile directory is ready and before Chrome starts (Chrome reads its HTTP cache directory at start),
+   * to put files into the profile, such as HTTP cache entries into `cacheDir`. A throw is ignored.
+   */
+  beforeStart?: (dirs: { userDataDir: string; cacheDir: string }) => void | Promise<void>;
+  /**
    * connect() only: a browser a person uses (their own profile). Only the tabs this client opens (and the tabs those
    * open) or adopts are attached: the person's other tabs, and tabs they open later, are never attached, paused or
    * changed, and close() lets go of the browser instead of closing it (see Browser.disconnect).
@@ -277,7 +287,8 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
     // and the same launch without it was not.
     `--disable-features=Translate,OptimizationHints,AcceptCHFrame,AutoExpandDetailsElement,CertificateTransparencyComponentUpdater,DestroyProfileOnBrowserClose,HttpsUpgrades,PrivacySandboxSettings4,LensOverlay,AimEnabled,SafeBrowsingHashPrefixRealTimeLookups,NetworkTimeServiceQuerying${extra.disableFeatures?.length ? `,${extra.disableFeatures.join(",")}` : ""}`,
     // WebMCP (webmcp.ts): pages may register tools for agents. Without it only a page with the origin trial's token can.
-    `--enable-features=NetworkService,NetworkServiceInProcess2${(extra.webmcp ?? opts.webmcp ?? true) ? ",WebMCP" : ""}`,
+    // The simple cache backend where it is not the default (simpleCache): one file per HTTP cache entry.
+    `--enable-features=NetworkService,NetworkServiceInProcess2${(extra.webmcp ?? opts.webmcp ?? true) ? ",WebMCP" : ""}${opts.simpleCache && os !== "linux" ? ",DiskCacheBackendExperiment:backend/simple" : ""}`,
     // The on-device model manifest registers itself with the component updater and installs at every start
     // (update.googleapis.com, edgedl.me.gvt1.com) despite --disable-component-update. An empty override config
     // (written by launch(), see profile-prefs.ts) means no manifest: the built-in AI APIs report unavailable.
@@ -491,6 +502,9 @@ export async function launch(launchOpts: LaunchOptions = {}): Promise<Browser> {
   if (!seedProfile(userDataDir, args, spawned.prefs)) {
     process.emitWarning(`pilotfish: could not set the launch prefs in ${userDataDir} (its Preferences is not valid JSON, or not writable): Chrome starts with "Preload pages" on, and may connect to a site directly before its first page is routed`, { code: "PILOTFISH_PROFILE_PREFS" });
   }
+  // The caller's own files, before Chrome reads the profile.
+  const beforeStart = opts.beforeStart;
+  if (beforeStart) await (async () => beforeStart({ userDataDir, cacheDir: join(userDataDir, "Default", "Cache", "Cache_Data") }))().catch(() => undefined);
   // Headed on a Linux server with no screen: a display of the extension's (a virtual one), ended with the browser.
   let display: LaunchDisplay | null = null;
   if (opts.headless === false && process.platform === "linux" && !process.env["DISPLAY"]) {

@@ -60,6 +60,17 @@ describe("WebMCP", () => {
   });
 });
 
+describe("simpleCache", () => {
+  it("takes Chrome's simple cache backend where it is not the default, in the one --enable-features", () => {
+    const enabled = (a: string[]) => a.filter((x) => x.startsWith("--enable-features="));
+    expect(enabled(defaultArgs({ simpleCache: true }, "/tmp/p", {}, "win32"))).toEqual(["--enable-features=NetworkService,NetworkServiceInProcess2,WebMCP,DiskCacheBackendExperiment:backend/simple"]);
+    expect(enabled(defaultArgs({ simpleCache: true }, "/tmp/p", {}, "darwin"))).toEqual(["--enable-features=NetworkService,NetworkServiceInProcess2,WebMCP,DiskCacheBackendExperiment:backend/simple"]);
+    // Linux's own default: no flag. Off: none anywhere.
+    expect(enabled(defaultArgs({ simpleCache: true }, "/tmp/p", {}, "linux"))).toEqual(["--enable-features=NetworkService,NetworkServiceInProcess2,WebMCP"]);
+    expect(enabled(defaultArgs({}, "/tmp/p", {}, "win32"))).toEqual(["--enable-features=NetworkService,NetworkServiceInProcess2,WebMCP"]);
+  });
+});
+
 describe("a headed window", () => {
   it("passes no --test-type (a bot detector reads it as an anti-detect browser, 29 Nov): the startup tab's bar is replaced instead", () => {
     for (const os of ["linux", "win32", "darwin"] as const) {
