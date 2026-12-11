@@ -98,9 +98,10 @@ export interface LaunchOptions {
   simpleCache?: boolean;
   /**
    * Called once the profile directory is ready and before Chrome starts (Chrome reads its HTTP cache directory at start),
-   * to put files into the profile, such as HTTP cache entries into `cacheDir`. A throw is ignored.
+   * to put files into the profile, such as HTTP cache entries into `cacheDir`, with the version of the Chrome about to
+   * start (null when it cannot be read: see chromeVersionOf). A throw is ignored.
    */
-  beforeStart?: (dirs: { userDataDir: string; cacheDir: string }) => void | Promise<void>;
+  beforeStart?: (dirs: { userDataDir: string; cacheDir: string; chromeVersion: string | null }) => void | Promise<void>;
   /**
    * connect() only: a browser a person uses (their own profile). Only the tabs this client opens (and the tabs those
    * open) or adopts are attached: the person's other tabs, and tabs they open later, are never attached, paused or
@@ -487,8 +488,10 @@ export async function launch(launchOpts: LaunchOptions = {}): Promise<Browser> {
   // service and nested workers carry it.
   let uaMajor: string | null = null;
   const userAgentFor = opts.userAgent ? undefined : ext?.userAgent?.(opts);
+  // Read once, for the user agent and for beforeStart.
+  const version = userAgentFor || opts.beforeStart ? await chromeVersionOf(executablePath) : null;
   if (userAgentFor) {
-    uaMajor = (await chromeVersionOf(executablePath))?.split(".")[0] ?? null;
+    uaMajor = version?.split(".")[0] ?? null;
     if (uaMajor) opts = { ...opts, userAgent: userAgentFor(uaMajor) };
     else warnUnreadVersion(executablePath);
   }
@@ -504,7 +507,7 @@ export async function launch(launchOpts: LaunchOptions = {}): Promise<Browser> {
   }
   // The caller's own files, before Chrome reads the profile.
   const beforeStart = opts.beforeStart;
-  if (beforeStart) await (async () => beforeStart({ userDataDir, cacheDir: join(userDataDir, "Default", "Cache", "Cache_Data") }))().catch(() => undefined);
+  if (beforeStart) await (async () => beforeStart({ userDataDir, cacheDir: join(userDataDir, "Default", "Cache", "Cache_Data"), chromeVersion: version }))().catch(() => undefined);
   // Headed on a Linux server with no screen: a display of the extension's (a virtual one), ended with the browser.
   let display: LaunchDisplay | null = null;
   if (opts.headless === false && process.platform === "linux" && !process.env["DISPLAY"]) {
