@@ -10288,7 +10288,10 @@ export class Agent {
       .catch(() => false);
     if (on) return;
     // A styled box can sit under its label: a click on the element itself then.
-    await this.page.click(h.frame, h.backendNodeId).catch(() => h.frame.callOnNode(h.backendNodeId, "function(){ (this.nodeType === 1 ? this : this.parentElement).click(); }"));
+    await this.page.click(h.frame, h.backendNodeId).catch(() => {
+      this.page.noteInput();
+      return h.frame.callOnNode(h.backendNodeId, "function(){ (this.nodeType === 1 ? this : this.parentElement).click(); }");
+    });
   }
 
   /** A click on a control that declares a popup (menu, dialog, disclosure): its dialog is wanted, never auto-closed. */

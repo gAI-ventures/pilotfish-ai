@@ -21,6 +21,30 @@ class FakeTransport implements Transport {
 }
 
 describe("Connection", () => {
+  it("notes when a session last sent input that acts on a page, never a move, a wheel or a setting", () => {
+    const t = new FakeTransport();
+    const s = new Connection(t).rootSession;
+    const send = (method: string, params?: Record<string, unknown>) => void (s.send as (m: string, p?: unknown) => Promise<unknown>)(method, params).catch(() => undefined);
+    send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+    send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 1, y: 1, deltaX: 0, deltaY: 50 });
+    send("Input.setIgnoreInputEvents", { ignore: false });
+    send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [] });
+    send("Runtime.evaluate", { expression: "1" });
+    expect(s.lastInputAt).toBe(0);
+    for (const [method, params] of [
+      ["Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left" }],
+      ["Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "left" }],
+      ["Input.dispatchKeyEvent", { type: "keyDown", key: "a" }],
+      ["Input.insertText", { text: "a" }],
+      ["Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }],
+      ["Input.dispatchDragEvent", { type: "drop", x: 1, y: 1, data: { items: [], dragOperationsMask: 1 } }],
+    ] as const) {
+      s.lastInputAt = 0;
+      send(method, params);
+      expect(s.lastInputAt, `${method} ${"type" in params ? params.type : ""}`).toBeGreaterThan(0);
+    }
+  });
+
   it("round-trips a typed command on the root session", async () => {
     const t = new FakeTransport();
     const c = new Connection(t);

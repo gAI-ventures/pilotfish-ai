@@ -76,6 +76,19 @@ export interface ConnectionOptions {
   allowRuntimeEnable?: boolean;
 }
 
+/** Input commands that act on a page (CDPSession.lastInputAt): a move, a wheel or a setting of the domain does not. */
+const ACTING_INPUT = new Set(["Input.dispatchKeyEvent", "Input.insertText", "Input.imeSetComposition", "Input.synthesizeTapGesture"]);
+
+function actsOnPage(method: string, params: unknown): boolean {
+  if (!method.startsWith("Input.")) return false;
+  if (ACTING_INPUT.has(method)) return true;
+  const type = (params as { type?: string } | undefined)?.type;
+  if (method === "Input.dispatchMouseEvent") return type === "mousePressed" || type === "mouseReleased";
+  if (method === "Input.dispatchTouchEvent") return type === "touchStart" || type === "touchEnd";
+  if (method === "Input.dispatchDragEvent") return type === "drop";
+  return false;
+}
+
 /**
  * A single CDP session (browser-level or target-level). Typed `send` and
  * typed `on`/`once`/`waitFor` over the devtools-protocol event map.
@@ -83,6 +96,11 @@ export interface ConnectionOptions {
 export class CDPSession {
   private readonly emitter = new EventEmitter({ captureRejections: false });
   private closedReason: string | null = null;
+  /**
+   * When this session last sent input that acts on a page (a press or release, a key, text, a touch, a drop, a tap;
+   * never a pointer's move or a wheel), ms epoch, 0 for none: what a page sends a moment later may be its effect.
+   */
+  lastInputAt = 0;
 
   constructor(
     public readonly connection: Connection,
@@ -107,6 +125,7 @@ export class CDPSession {
     if (this.closedReason) {
       return Promise.reject(new SessionClosedError(method, this.closedReason));
     }
+    if (actsOnPage(method, params)) this.lastInputAt = Date.now();
     return this.connection.rawSend(method, params, this.sessionId, options) as Promise<CommandResult<C>>;
   }
 

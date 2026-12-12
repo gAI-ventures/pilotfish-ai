@@ -525,6 +525,33 @@ export interface PageEvents {
   popup: (page: Page) => void;
 }
 
+/** How a `flushWrites` ended: quiet, at its cap (`waitingFor`: what was still on its way), or the page closed. */
+export interface FlushResult {
+  /** Writes still waited for when it ended. */
+  pending: number;
+  waitedMs: number;
+  ended: "quiet" | "cap" | "closed";
+  /** Writes left out as held connections (no answer past the long-poll age). */
+  held?: number;
+  /** How long before the end the page's last input was, when it was within the flush's look-back. */
+  inputAgoMs?: number;
+  /** At the cap: the writes waited for, by method and path shape (no query, ids cut), with their age. */
+  waitingFor?: string[];
+}
+
+/** Writes by method and path shape: `POST /api/:id/save 1.2s`, the first segments only, no query, ids and long names cut. */
+function writeKinds(list: WriteRequest[], now: number): string[] {
+  return list.slice(0, 5).map((w) => {
+    let path = "";
+    try {
+      path = new URL(w.url).pathname.split("/").filter(Boolean).slice(0, 3).map((seg) => (/\d/.test(seg) || seg.length > 24 ? ":id" : seg)).join("/");
+    } catch {
+      path = "?";
+    }
+    return `${w.method} /${path} ${((now - w.startedAt) / 1000).toFixed(1)}s`;
+  });
+}
+
 export class Page {
   readonly targetId: string;
   readonly main: FrameSession;
@@ -683,6 +710,24 @@ export class Page {
 
   frames(): FrameSession[] {
     return [...this.main.walk()];
+  }
+
+  /**
+   * The last input that acted on this page, ms epoch, 0 for none: input sent to it (a press, a key, text, a touch, a
+   * drop: CDPSession.lastInputAt, whoever sent it, the person's own in the live view too) or a change made by script
+   * (an option chosen, files given). What the page sends a moment later may be its effect (flushWrites).
+   */
+  get lastInputAt(): number {
+    let at = this.scriptedInputAt;
+    for (const f of this.frames()) at = Math.max(at, f.session.lastInputAt);
+    return at;
+  }
+
+  private scriptedInputAt = 0;
+
+  /** Note an action done by script rather than input (a click or a form sent by script): `lastInputAt` counts it. */
+  noteInput(): void {
+    this.scriptedInputAt = Date.now();
   }
 
   frameById(frameId: string): FrameSession | undefined {
@@ -1107,37 +1152,52 @@ export class Page {
 
   /**
    * Let the page's own writes reach its site before the browser is let go: waits until none of its first-party write
-   * requests (POST, PUT, PATCH, DELETE, a GraphQL mutation; telemetry and other sites left out) is in flight and none
-   * has started for `quietMs` (a debounced save, such as a cart that syncs a moment after the click), up to
-   * `timeoutMs`. `host`: the site whose writes count (default: the page's own). Live, 6 Nov: an item added to a GrocerySite
-   * Instamart cart showed in the agent's cart but never reached the person's account, the browser closed seconds
-   * after the click.
+   * requests (POST, PUT, PATCH, DELETE, a GraphQL mutation; telemetry and other sites left out) is in flight and, after
+   * input that acted on the page (`lastInputAt`), until `quietMs` has passed since that input and since the last write
+   * started after it (a save sent a moment after the click, a debounced one, one in parts), up to `timeoutMs`. `host`:
+   * the site whose writes count (default: the page's own); `since`: writes and input before it are left out (default:
+   * the last minute). Live, 6 Nov: an item added to a quick-commerce cart showed in the agent's cart but never reached
+   * the person's account, the browser closed seconds after the click.
+   *
+   * What the page sends by itself is waited for only while it is in flight: a page just loaded keeps sending (data for
+   * what it draws, a bot manager's beats) and never goes quiet for long, and waiting for it held every close on such a
+   * site to the cap (12 Dec: the next call on its session waited the 3 s, then `leave`'s 1.5 s), with nothing of the
+   * run's to send. A write with no answer for longer than the tracker's long-poll age (`longPollMs`) is a held
+   * connection (a long poll, a stream) that no wait ends: not waited for.
    */
-  async flushWrites({ quietMs = 1_500, timeoutMs = 3_000, host = safeHost(this.url) }: { quietMs?: number; timeoutMs?: number; host?: string } = {}): Promise<{ pending: number; waitedMs: number }> {
+  async flushWrites({ quietMs = 1_500, timeoutMs = 3_000, host = safeHost(this.url), since }: { quietMs?: number; timeoutMs?: number; host?: string; since?: number } = {}): Promise<FlushResult> {
     const t0 = Date.now();
-    // An idle page has nothing on its way: no first-party request in the last two quiet windows. It is let go at once
-    // (a person's Stop closes the browser in a moment; a cancel would otherwise wait out the window for nothing).
-    const noise = (url: string) => isNoiseRequest(url, host);
-    const busy = (): boolean => this.frames().some((f) => f.network.requestsSince(Date.now() - quietMs * 2, noise) > 0);
+    const from = since ?? t0 - 60_000;
     const look = () => {
-      let pending = 0;
+      const now = Date.now();
+      const input = this.lastInputAt >= from ? this.lastInputAt : 0;
       let last = 0;
+      let held = 0;
+      const waiting: WriteRequest[] = [];
       for (const f of this.frames()) {
-        for (const w of f.network.writesSince(t0 - 60_000, host)) {
-          last = Math.max(last, w.startedAt);
+        for (const w of f.network.writesSince(from, host)) {
+          if (input && w.startedAt >= input) last = Math.max(last, w.startedAt);
           // Answered (its status came) is through to the site, read by the page or not.
-          if (w.status === undefined && !w.endedAt && !w.failed) pending++;
+          if (w.status !== undefined || w.endedAt || w.failed) continue;
+          if (now - w.startedAt > f.network.longPollMs) held++;
+          else waiting.push(w);
         }
       }
-      return { pending, last };
+      return { now, input, last, held, waiting };
     };
+    const result = (s: ReturnType<typeof look>, ended: FlushResult["ended"]): FlushResult => ({
+      pending: s.waiting.length,
+      waitedMs: s.now - t0,
+      ended,
+      ...(s.held ? { held: s.held } : {}),
+      ...(s.input ? { inputAgoMs: s.now - s.input } : {}),
+      ...(ended === "cap" ? { waitingFor: writeKinds(s.waiting, s.now) } : {}),
+    });
     for (;;) {
       const s = look();
-      const now = Date.now();
-      if (this.closed) return { pending: s.pending, waitedMs: now - t0 };
-      // Nothing in flight, and the last write (else the page's last request) is a quiet window behind.
-      if (!s.pending && (now - t0 >= quietMs || !busy()) && now - s.last >= quietMs) return { pending: 0, waitedMs: now - t0 };
-      if (now - t0 >= timeoutMs) return { pending: s.pending, waitedMs: now - t0 };
+      if (this.closed) return result(s, "closed");
+      if (!s.waiting.length && s.now - s.input >= quietMs && s.now - s.last >= quietMs) return result(s, "quiet");
+      if (s.now - t0 >= timeoutMs) return result(s, "cap");
       await new Promise((r) => setTimeout(r, 100));
     }
   }
@@ -1145,15 +1205,17 @@ export class Page {
   /**
    * Leave the page the way a person closing the tab does, so what it sends on the way out goes (a cart or draft many
    * sites save on pagehide, unload or visibilitychange, with sendBeacon or a keepalive fetch): the main frame goes
-   * to about:blank, then its writes get `flushWrites`. A browser closed without this kills the page with nothing
-   * sent. Never throws.
+   * to about:blank, then the writes sent since `flushWrites`. What the page had in flight before is not waited for
+   * again: its document is gone, and Chrome ends a request of it without telling (one counted from before held every
+   * leave to its cap). A browser closed without this kills the page with nothing sent. Never throws.
    */
-  async leave(timeoutMs = 1_500): Promise<void> {
-    if (this.closed) return;
+  async leave(timeoutMs = 1_500): Promise<FlushResult | null> {
+    if (this.closed) return null;
     const host = safeHost(this.url);
-    if (!host) return;
+    if (!host) return null;
+    const started = Date.now();
     await this.navigate("about:blank", { waitUntil: "commit", timeoutMs }).catch(() => undefined);
-    await this.flushWrites({ host, quietMs: 500, timeoutMs }).catch(() => undefined);
+    return await this.flushWrites({ host, quietMs: 500, timeoutMs, since: started }).catch(() => null);
   }
 
   async loadState(): Promise<{ readyState: string; pendingRequests: number; contentType: string }> {
@@ -1188,6 +1250,7 @@ export class Page {
    */
   async uploadViaChooser(frame: FrameSession, backendNodeId: number, files: string[], timeoutMs = 5_000): Promise<void> {
     this.assertUsable();
+    this.scriptedInputAt = Date.now();
     const s = frame.session;
     // Chrome opens a file chooser only for the focused tab.
     await this.session.send("Page.bringToFront").catch(() => undefined);
@@ -2072,6 +2135,7 @@ export class Page {
   /** Select <option>(s) by value or label; dispatches input+change. Returns the selected values. */
   async selectOption(frame: FrameSession, backendNodeId: number, values: string[]): Promise<string[]> {
     this.assertUsable();
+    this.scriptedInputAt = Date.now();
     const selected = await frame.callOnNode<string[] | { error: string }>(
       backendNodeId,
       `function(values){
@@ -2111,6 +2175,7 @@ export class Page {
   /** Set files on an <input type=file>. Paths must be readable by the browser process. */
   async setFiles(frame: FrameSession, backendNodeId: number, files: string[]): Promise<void> {
     this.assertUsable();
+    this.scriptedInputAt = Date.now();
     await frame.session.send("DOM.setFileInputFiles", { backendNodeId, files });
   }
 
