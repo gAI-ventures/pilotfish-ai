@@ -230,7 +230,7 @@ export const LAUNCH_FLAGS: Readonly<Record<string, string>> = {
   "--headless": "headless runs",
   "--hide-scrollbars": "plain headless only (a 0 px scrollbar is not a desktop's)",
   "--disable-dev-shm-usage": "Linux servers: /dev/shm is small in containers",
-  "--enable-unsafe-swiftshader": "headed on a GPU-less Linux server: WebGL at all (Chrome no longer falls back by itself)",
+  "--enable-unsafe-swiftshader": "Linux with no GPU answering: WebGL at all, headed (Xvfb) and headless alike (Chrome no longer falls back by itself in either)",
   "--user-agent": "a chosen user agent as the browser's own (a worker's script fetch)",
   "--proxy-server": "the task's exit (the local forwarder)",
   "--proxy-bypass-list": "Chrome's own service hosts stay off the paid route",
@@ -309,15 +309,17 @@ export function defaultArgs(opts: LaunchOptions, userDataDir: string, extra: Lau
   // fresh tab in its place instead (replaceStartupTab).
   if (opts.headless !== false) args.push("--headless=new", ...(extra.hideScrollbars === false ? [] : ["--hide-scrollbars"]));
   if (os === "linux") args.push("--disable-dev-shm-usage");
-  // Headed on Linux, a server's virtual display (Xvfb) has no GPU, and Chrome no longer falls back to its
-  // software renderer (SwiftShader) for WebGL by itself: on Chrome 156 the page and its workers had no WebGL
-  // or WebGL2 at all, which no desktop browser lacks (a bot signal on its own, and maps and canvas-heavy
-  // sites break). Headless Chrome renders WebGL with that same SwiftShader already, so this gives the headed
-  // browser what every headless run has had, no more. The trade-off, accepted for both: SwiftShader runs
-  // untrusted shaders through a JIT in the GPU process, a weaker boundary than a hardware driver, which is
-  // why Chrome made it opt-in; the GPU and renderer sandboxes stay on. Only used where no GPU answers, so a
-  // Linux desktop with a working GPU renders WebGL on it as before.
-  if (opts.headless === false && os === "linux") args.push("--enable-unsafe-swiftshader");
+  // On Linux with no GPU answering (a server's virtual display under Xvfb, a CI runner), Chrome no longer
+  // falls back to its software renderer (SwiftShader) for WebGL by itself: headed on Chrome 156 the page and
+  // its workers had no WebGL or WebGL2 at all, which no desktop browser lacks (a bot signal on its own, and
+  // maps and canvas-heavy sites break). Headless kept that fallback a while longer, then lost it too: CI run
+  // #803 (18 Dec 2026) failed every headless WebGL/WebGPU adapter case with null adapters while the headed
+  // (Xvfb) cases passed, on a runner Chrome newer than the one that was green on 12 Dec. So the flag now goes
+  // to headless Linux runs as well. The trade-off, accepted for both: SwiftShader runs untrusted shaders
+  // through a JIT in the GPU process, a weaker boundary than a hardware driver, which is why Chrome made it
+  // opt-in; the GPU and renderer sandboxes stay on. Only used where no GPU answers, so a Linux desktop with
+  // a working GPU renders WebGL on it as before.
+  if (os === "linux") args.push("--enable-unsafe-swiftshader");
   // An extension's own flags (LaunchSpawn.args).
   if (extra.args?.length) args.push(...extra.args);
   // The browser's own user agent (LaunchOptions.userAgent): what no session override reaches.

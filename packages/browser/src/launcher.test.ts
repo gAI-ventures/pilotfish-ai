@@ -117,10 +117,13 @@ describe("proxy flags", () => {
 });
 
 describe("headed flags", () => {
-  it("lets headed Chrome on Linux render WebGL in software where no GPU answers (Xvfb), as headless does", () => {
+  it("lets Chrome on Linux render WebGL in software where no GPU answers, headed (Xvfb) and headless alike", () => {
+    // Headless lost Chrome's own SwiftShader fallback too (CI #803, 18 Dec 2026: headless WebGL/WebGPU null,
+    // headed green), so the flag is no longer headed-only.
     expect(defaultArgs({ headless: false }, "/tmp/p").includes("--enable-unsafe-swiftshader")).toBe(process.platform === "linux");
-    expect(defaultArgs({ headless: true }, "/tmp/p")).not.toContain("--enable-unsafe-swiftshader");
-    expect(defaultArgs({}, "/tmp/p")).not.toContain("--enable-unsafe-swiftshader");
+    expect(defaultArgs({ headless: true }, "/tmp/p").includes("--enable-unsafe-swiftshader")).toBe(process.platform === "linux");
+    expect(defaultArgs({}, "/tmp/p").includes("--enable-unsafe-swiftshader")).toBe(process.platform === "linux");
+    expect(defaultArgs({ headless: true }, "/tmp/p", {}, "darwin")).not.toContain("--enable-unsafe-swiftshader");
   });
 });
 
