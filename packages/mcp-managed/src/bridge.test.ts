@@ -42,6 +42,7 @@ describe("relay", () => {
   const seenAuth: string[] = [];
   const transports = new Map<string, StreamableHTTPServerTransport>();
   let inits = 0;
+  let dropNextSessionPost = false;
 
   beforeAll(async () => {
     http = createServer((req, res) => {
@@ -49,6 +50,12 @@ describe("relay", () => {
         seenAuth.push(req.headers.authorization ?? "");
         if (req.headers.authorization !== `Bearer ${KEY}`) return void res.writeHead(401, { "content-type": "application/json" }).end('{"error":"unauthorized"}');
         const sid = req.headers["mcp-session-id"];
+        // A restart that kills the connection mid-flight: the first POST on the old session gets no answer at all.
+        if (dropNextSessionPost && req.method === "POST" && typeof sid === "string") {
+          dropNextSessionPost = false;
+          req.socket.destroy();
+          return;
+        }
         const t = typeof sid === "string" ? transports.get(sid) : undefined;
         if (t) return t.handleRequest(req, res);
         // As pilotfish's /mcp: a session it no longer has (a deploy, an idle one dropped) is 404.
@@ -72,7 +79,11 @@ describe("relay", () => {
     await new Promise<void>((r) => http.listen(0, "127.0.0.1", () => r()));
     base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
   });
-  afterAll(() => new Promise<void>((r) => http.close(() => r())));
+  afterAll(async () => {
+    // Force-close keep-alive and stream connections a failed test may have left open, so the hook cannot hang.
+    http.closeAllConnections();
+    await new Promise<void>((r) => http.close(() => r()));
+  });
 
   const textOf = (r: unknown) => ((r as CallToolResult).content as Array<{ text?: string }>).map((c) => c.text ?? "").join("\n");
 
@@ -112,15 +123,21 @@ describe("relay", () => {
     await client.connect(clientSide);
     expect(textOf(await client.callTool({ name: "echo", arguments: { text: "before" } }))).toBe("echo: before");
     const before = inits;
-    // The server restarts: every session it had is gone.
+    // The server restarts: every session it had is gone, and the restart kills the next POST's connection.
     await Promise.all([...transports.values()].map((t) => t.close().catch(() => undefined)));
     transports.clear();
+    dropNextSessionPost = true;
     expect(textOf(await client.callTool({ name: "echo", arguments: { text: "after" } }))).toBe("echo: after");
     expect(inits).toBe(before + 1);
     // The new session has the client's own capabilities (the server can still ask it), and later calls use it.
     expect(textOf(await client.callTool({ name: "ask", arguments: {} }))).toBe("accept: red");
     expect(textOf(await client.callTool({ name: "echo", arguments: { text: "again" } }))).toBe("echo: again");
     expect(inits).toBe(before + 1);
+    // A restart the relay only learns of from the 404 answer reopens the same way.
+    await Promise.all([...transports.values()].map((t) => t.close().catch(() => undefined)));
+    transports.clear();
+    expect(textOf(await client.callTool({ name: "echo", arguments: { text: "twice" } }))).toBe("echo: twice");
+    expect(inits).toBe(before + 2);
     expect(logs.join(" ")).toMatch(/opening a new one/);
     await bridge.close();
     await client.close();

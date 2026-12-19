@@ -58,7 +58,12 @@ export function explain(e: unknown): string {
 /** The hosted endpoint no longer knows the session (it was restarted or deployed, or the session went idle). */
 function sessionGone(e: unknown): boolean {
   const code = (e as { code?: unknown } | null)?.code;
-  return code === 404 || /\bHTTP 404\b|Session not found/i.test(e instanceof Error ? e.message : String(e));
+  if (code === 404) return true;
+  if ((e as { name?: unknown } | null)?.name === "AbortError") return true;
+  const m = e instanceof Error ? e.message : String(e);
+  // A restart can also kill the connection itself: the POST then aborts or fails at the socket
+  // instead of drawing the 404 above, and the session is just as gone.
+  return /\bHTTP 404\b|Session not found|\baborted\b|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|socket hang up|stream (?:closed|ended)|terminated/i.test(m);
 }
 
 /**
@@ -66,8 +71,9 @@ function sessionGone(e: unknown): boolean {
  * reached for is answered with a JSON-RPC error (the client's call returns instead of hanging).
  *
  * Hosted sessions live in the server's memory: after a deploy, or once a session sat idle, the server answers 404
- * "Session not found". The client of a stdio server never re-initializes, so the relay does it for it: a new remote
- * session, the client's own initialize replayed (and notifications/initialized), then the message sent again, once.
+ * "Session not found" — or the restart kills the connection mid-request and the send aborts instead. The client of a
+ * stdio server never re-initializes, so the relay does it for it: a new remote session, the client's own initialize
+ * replayed (and notifications/initialized), then the message sent again, once.
  */
 export async function relay(local: Transport, o: ManagedOptions): Promise<{ close(): Promise<void> }> {
   let remote = remoteTransport(o);
@@ -104,7 +110,12 @@ export async function relay(local: Transport, o: ManagedOptions): Promise<{ clos
     };
     t.onerror = (e) => o.log?.(explain(e));
     t.onclose = () => {
-      if (t === remote) void close();
+      if (t !== remote || closed) return;
+      // The hosted side closing is the session ending, not the relay's end: reopen (replaying the
+      // client's initialize) instead of closing the stdio relay under the client. Before any
+      // initialize there is nothing to replay, so the relay closes as it always did.
+      if (initRequest) void reopen(t).catch((e: unknown) => o.log?.(explain(e)));
+      else void close();
     };
   };
   /** A new remote session with the client's own initialize; the old transport is let go without closing the relay. */
@@ -159,7 +170,14 @@ export async function relay(local: Transport, o: ManagedOptions): Promise<{ clos
           await reopen(via);
           await remote.send(m);
         } catch (e2) {
-          fail(m, e2);
+          // The new session can die the same way mid-reopen (the restart is still landing): one more try.
+          if (!sessionGone(e2) || closed) return fail(m, e2);
+          try {
+            await reopen(remote);
+            await remote.send(m);
+          } catch (e3) {
+            fail(m, e3);
+          }
         }
       }
     })();
