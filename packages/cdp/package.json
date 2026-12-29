@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "devtools-protocol": "^0.0.1710668",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "repository": {
     "type": "git",
