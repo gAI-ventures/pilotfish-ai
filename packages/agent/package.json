@@ -19,7 +19,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.132.0",
+    "@anthropic-ai/sdk": "^1.25.0",
     "@pilotfish/browser": "0.0.1",
     "@pilotfish/perception": "0.0.1",
     "pdfjs-dist": "^4.10.38",
