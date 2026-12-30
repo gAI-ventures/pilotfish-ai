@@ -6061,6 +6061,19 @@ export class Agent {
           const gone = typeof input["gone"] === "string" ? input["gone"].trim() : "";
           const s = Number(input["seconds"]) > 0 ? Number(input["seconds"]) : until || gone ? 10 : 2;
           const scopeRef = typeof input["in"] === "string" && this.opts.actionReceipts ? input["in"] : "";
+          // A new document is empty from its commit until its server sends its content. A wait that ended then showed an
+          // empty page, and took a loading line or a text named in `gone` for gone. So before a wait ends on a document
+          // that came during it, that document gets to draw: until its content is there, at most what is left of the wait
+          // or NEW_DOC_DRAW_MS from its commit. True when there was one to wait for: what the page shows is read again.
+          // Each document is waited for once, and a page that stays costs nothing.
+          const p = this.page;
+          let doc = p.documentSeq;
+          const draw = async (leftMs = 0): Promise<boolean> => {
+            if (p.documentSeq === doc || p.closed || this.opts.signal?.aborted) return false;
+            doc = p.documentSeq;
+            await p.waitForContent(Math.min(NEW_DOC_DRAW_MS, Math.max(leftMs, p.lastDocumentAt + NEW_DOC_DRAW_MS - Date.now()))).catch(() => false);
+            return true;
+          };
           if ((until || gone) && scopeRef) {
             // Scoped (actionReceipts): the same expectation as an action's, polled for `seconds`, with its receipt.
             const exp: Expectation = { ...(until ? { text: until } : {}), ...(gone ? { gone } : {}), in: scopeRef };
@@ -6076,10 +6089,11 @@ export class Agent {
                   if (judged.status !== "unmet" || Date.now() - t0 >= s * 1000) break;
                   await sleep(200);
                 }
+                await draw();
               },
               until ? `wait for "${until}" in ${scopeRef}` : `wait until "${gone}" is gone from ${scopeRef}`,
               () => `${judged.line.replace(/^- /, "(")} after ${((Date.now() - t0) / 1000).toFixed(1)} s.)`,
-              { settle: false },
+              { settle: false, moved: draw },
             );
           }
           if (until || gone) {
@@ -6088,12 +6102,18 @@ export class Agent {
             let met = false;
             const shows = (t: string) =>
               this.page.main.evaluate<boolean>(`(document.body ? document.body.innerText : "").toLowerCase().includes(${JSON.stringify(t.toLowerCase())})`, { timeoutMs: 1_500 }).catch(() => false);
+            const look = async () => (met = (!until || (await shows(until))) && (!gone || !(await shows(gone))));
             return await this.withEvidence(
               async () => {
-                for (;;) {
-                  met = (!until || (await shows(until))) && (!gone || !(await shows(gone)));
-                  if (met || Date.now() - t0 >= s * 1000) break;
-                  await sleep(200);
+                for (let up = false; !up; ) {
+                  await look();
+                  // `until` on the page is all it waits for; a `gone` that holds, or the time being up, may be a new document's.
+                  if (met && !gone) break;
+                  const left = s * 1000 - (Date.now() - t0);
+                  up = left <= 0;
+                  if (!met && !up) await sleep(200);
+                  else if (!(await draw(left))) break;
+                  else if (up) await look();
                 }
               },
               until ? `wait for "${until}"` : `wait until "${gone}" is gone`,
@@ -6102,7 +6122,7 @@ export class Agent {
                 if (met) return `(${until ? `"${until}" is on the page` : `"${gone}" is gone`} after ${secs} s.)`;
                 return `(After ${secs} s the page ${until ? `still does not show "${until}"` : `still shows "${gone}"`}.)`;
               },
-              { settle: false },
+              { settle: false, moved: async () => (await draw()) && (await look(), true) },
             );
           }
           // A wait is never cut short (it was cut to 0.5 s on an idle page: a wait asked for on a page the person is
@@ -6125,12 +6145,20 @@ export class Agent {
           let waitedMs = 0;
           let changedAt = 0;
           let ended = false;
+          // A failed read is not "finished": the wait goes on.
+          const finished = async () => !(await this.page.main.evaluate<string>(LOADING_INDICATOR_JS, { timeoutMs: 1_000 }).catch(() => "(unread)"));
+          // The page moved on as the time was up, or while it was captured: what the wait says is read from the new document.
+          const moved = async (): Promise<boolean> => {
+            if (!(await draw())) return false;
+            if (loadingLabel) ended = await finished();
+            else changedAt ||= Date.now();
+            return true;
+          };
           return await this.withEvidence(
             async () => {
               const t0 = Date.now();
               const left = () => Math.max(0, ms - (Date.now() - t0));
               if (watch) {
-                const p = this.page;
                 const seq0 = p.documentSeq;
                 // A failed read (a document being replaced) is no change by itself; a new document is.
                 const look = async () => {
@@ -6149,22 +6177,19 @@ export class Agent {
                   last = now;
                   if (changedAt && settled && quiet()) {
                     // A new document: its content before the model reads it (the load is what it waited for).
-                    if (p.documentSeq !== seq0) await p.waitForContent(Math.min(4_000, Math.max(500, left()))).catch(() => false);
+                    await draw(left());
                     ended = true;
                     break;
                   }
                 }
               } else if (!loadingLabel) await sleep(ms);
               else {
-                while (left() > 0 && !this.opts.signal?.aborted) {
+                while (!ended && left() > 0 && !this.opts.signal?.aborted) {
                   await sleep(Math.min(250, left()));
-                  // A failed read is not "finished": the wait goes on.
-                  if (!(await this.page.main.evaluate<string>(LOADING_INDICATOR_JS, { timeoutMs: 1_000 }).catch(() => "(unread)"))) {
-                    ended = true;
-                    break;
-                  }
+                  ended = (await finished()) && (!(await draw(left())) || (await finished()));
                 }
               }
+              if (!ended) await moved();
               waitedMs = Date.now() - t0;
             },
             `wait ${s}s`,
@@ -6176,7 +6201,7 @@ export class Agent {
               if (changedAt) return `(Waited ${secs} s; the page changed, and was still loading or changing when the time was up.)`;
               return `(Waited ${secs} s; the page did not change. Actions already wait for their own effects.)`;
             },
-            { settle: false },
+            { settle: false, moved },
           );
         }
         case "read_page": {
@@ -6763,7 +6788,7 @@ export class Agent {
    * Run an action, settle, diff before/after, and return evidence plus a fresh
    * snapshot if the page changed. This is the heart of "prove every action".
    */
-  private async withEvidence(action: () => Promise<void>, label: string, extraSummary?: () => string, opts: { settle?: boolean | "frames" } = {}): Promise<ToolOutcome> {
+  private async withEvidence(action: () => Promise<void>, label: string, extraSummary?: () => string, opts: { settle?: boolean | "frames"; moved?: () => Promise<boolean> } = {}): Promise<ToolOutcome> {
     const timings: ActionTimings = {};
     const started = Date.now();
     // Cleared before anything runs, so a throw never reports the previous action's parts.
@@ -6792,7 +6817,7 @@ export class Agent {
     }
   }
 
-  private async evidenceOf(action: () => Promise<void>, label: string, extraSummary: (() => string) | undefined, { settle = true }: { settle?: boolean | "frames" }, timings: ActionTimings, acting: Page): Promise<ToolOutcome> {
+  private async evidenceOf(action: () => Promise<void>, label: string, extraSummary: (() => string) | undefined, { settle = true, moved }: { settle?: boolean | "frames"; moved?: () => Promise<boolean> }, timings: ActionTimings, acting: Page): Promise<ToolOutcome> {
     const before = this.lastSnapshot ?? (await captureSnapshot(this.page, { viewportBand: 1 }));
     const docBefore = this.page.lastDocumentAt;
     this.loadingStuck = false;
@@ -6889,6 +6914,8 @@ export class Agent {
       if (note && legacy) tabNotes.push(note);
       return captureSnapshot(this.page, { viewportBand: 1, previous: before });
     });
+    // The page moved on while it was captured (`wait`): captured again once the new document has drawn.
+    if (moved && (await moved())) after = await captureSnapshot(this.page, { viewportBand: 1, previous: before });
     lap("snapshot");
     if (after.timings) Object.assign(timings, { snapWait: after.timings.wait, snapDom: after.timings.dom, snapAx: after.timings.ax, snapFrames: after.timings.frames, snapBuild: after.timings.build });
     let lateDismissed = "";
@@ -11846,6 +11873,8 @@ export function nearMisses(snap: Snapshot, query: string, max = 5): SnapNode[] {
 function ok(content: string, summary: string): ToolOutcome {
   return { isError: false, content, summary };
 }
+/** How long a document that commits during a wait gets to draw, from its commit, even past the wait's time. */
+const NEW_DOC_DRAW_MS = 4_000;
 /** A page's address, title and how much text and how many elements it has: two readings that differ are a page that changed. */
 const PAGE_STATE_JS = `(() => { const b = document.body; return location.href + "|" + document.title + "|" + (b ? b.innerText.length + ":" + b.getElementsByTagName("*").length : 0); })()`;
 
