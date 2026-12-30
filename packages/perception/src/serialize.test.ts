@@ -914,3 +914,30 @@ describe("page text: a name the site cut short is read whole from the element's 
     expect(t).toContain("Loading ...");
   });
 });
+
+// ---------------------------------------------------------------- a page made to be slow to read
+
+describe("text a page makes very long is read at once", () => {
+  const LONG = 50_000;
+  /** Before the patterns were bounded each of these took seconds, and four times as long for twice the text. */
+  const quick = <T>(f: () => T): T => {
+    const t = performance.now();
+    const out = f();
+    expect(performance.now() - t).toBeLessThan(1_000);
+    return out;
+  };
+  it("a class name that is a run of dashes", () => {
+    const tab = (cls: string, text: string) => I("div", { class: cls }, [text]);
+    const snap = S([E("div", {}, [tab(`tab active${"-".repeat(LONG)}x`, "Cheapest"), tab("tab", "Fastest"), tab("tab", "Best")])]);
+    expect(quick(() => controlStates(snap))).toEqual(['selected (by its look): "Cheapest"']);
+  });
+  it.each([" ", "\t", " \t"])("a field whose value is a run of %j", (space) => {
+    const value = `${space.repeat(LONG).slice(0, LONG)}end`;
+    const snap = S([I("textarea", {}, [], { name: "Note", value }), E("p", {}, ["After"])]);
+    expect(quick(() => pageText(snap)) === `[Note: ${value}]\nAfter`).toBe(true);
+  });
+  it("spaces before a line break still go, wherever they are", () => {
+    const snap = S([I("textarea", {}, [], { name: "Note", value: "a \t\nb  c\t \n \n\n d" }), E("p", {}, ["After"])]);
+    expect(pageText(snap)).toBe("[Note: a\nb  c\n\nd]\nAfter");
+  });
+});

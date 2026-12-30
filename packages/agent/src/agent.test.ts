@@ -3,7 +3,7 @@ import { buildTools, DEFAULT_TOOLS, MAX_STRICT_OPTIONAL, optionalParams, ToolInp
 import { SecretBroker } from "./secrets.js";
 import { DefaultPolicy, isPrivateHost, parseMoney, totalFromText, type PreApproval } from "./policy.js";
 import { hostMatches, InterruptionStats, neverAutomate } from "./interventions.js";
-import { dateTaken, missingPage, nearMisses, pickedOf, proseAnswer, StallTracker, STOPPED_BY, taskLanguage } from "./agent.js";
+import { Agent, dateTaken, missingPage, nearMisses, pickedOf, proseAnswer, StallTracker, STOPPED_BY, taskLanguage } from "./agent.js";
 import { challengePolicy, DEFAULT_CHALLENGE_POLICY, vendorClearMs } from "./challenge-policy.js";
 import type { Snapshot, SnapNode } from "@pilotfish/perception";
 
@@ -369,5 +369,33 @@ describe("done's picked (1 Dec, decide and state)", () => {
   it("is an optional parameter of done", () => {
     const shape = (ToolInputs as unknown as { done: { shape: Record<string, { isOptional(): boolean }> } }).done.shape;
     expect(shape["picked"]!.isOptional()).toBe(true);
+  });
+});
+
+describe("revealText: the values it looks for on the page", () => {
+  /** The words looked up in the page for `text`, longest first; the page itself holds none of them. */
+  const lookedFor = async (text: string): Promise<string[]> => {
+    let script = "";
+    const page = { main: { evaluate: async (s: string) => ((script ||= s), []) } };
+    await Agent.prototype.revealText.call({ page } as unknown as Agent, text);
+    return JSON.parse(/const needles = (\[.*?\]);\n/s.exec(script)?.[1] ?? "[]") as string[];
+  };
+  it("numbers with their units, prices, and the items of a list", async () => {
+    expect(await lookedFor("Battery 15 hours, 76,169 downloads, $4.50 or 5% off")).toEqual(expect.arrayContaining(["15 hours", "76,169 downloads", "$4.50", "5%"]));
+    expect(await lookedFor("Cities: Paris (France), Hong Kong")).toEqual(["hong kong", "paris"]);
+  });
+  it("a number that starts inside the one before it", async () => {
+    expect(await lookedFor("at 1/kg1.5%")).toEqual(["1/kg1", "5%"]);
+    expect(await lookedFor("at x1,2,30 kg")).toEqual(["30", "30 kg"]);
+  });
+  it.each([
+    ["digits", `${"0".repeat(60_000)}_`],
+    ["digits and commas", `${"0,".repeat(30_000)}_`],
+    ["open brackets", `${"(".repeat(60_000)}\r`],
+    ["spaces", `A${" ".repeat(60_000)}x`],
+  ])("a text that is a run of %s is read at once", async (_, text) => {
+    const t = performance.now();
+    await lookedFor(`${text}\nBattery 15 hours`);
+    expect(performance.now() - t).toBeLessThan(1_000);
   });
 });

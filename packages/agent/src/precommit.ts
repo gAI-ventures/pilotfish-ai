@@ -564,7 +564,8 @@ export function quantityShown(want: { value: number; unit: string }, text: strin
     const [unit, factor] = UNIT_OF[m[2]!.toLowerCase()]!;
     if (unit === want.unit && close(Number(m[1]) * factor, want.value)) return true;
   }
-  const pack = new RegExp(`(\\d+)\\s*[x×]\\s*(\\d+(?:\\.\\d+)?)\\s*(${UNIT_RE})\\b|(\\d+(?:\\.\\d+)?)\\s*(${UNIT_RE})\\b\\s*(?:[x×]|\\(?\\s*(?:qty|quantity)\\s*:?)\\s*(\\d+)`, "gi");
+  // `(?<!\d)`: a long number on the page is read from its first digit only, never again from each one after it.
+  const pack = new RegExp(`(?<!\\d)(?:(\\d+)\\s*[x×]\\s*(\\d+(?:\\.\\d+)?)\\s*(${UNIT_RE})\\b|(\\d+(?:\\.\\d+)?)\\s*(${UNIT_RE})\\b\\s*(?:[x×]|\\(?\\s*(?:qty|quantity)\\s*:?)\\s*(\\d+))`, "gi");
   for (const m of text.matchAll(pack)) {
     const count = Number(m[1] ?? m[6]);
     const size = Number(m[2] ?? m[4]);

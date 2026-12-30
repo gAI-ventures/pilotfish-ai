@@ -750,7 +750,8 @@ export function lookSelected(snap: Snapshot, max = 8): string[] {
     const own = classTokens(n);
     const base = own.filter((t) => !STATE_CLASS.test(t));
     // A state class's stem ("sortTabActive" → "sortTab", "tab--active" → "tab"): a sibling of that class is its kind.
-    const stems = own.filter((t) => STATE_CLASS.test(t)).map((t) => t.replace(/[-_]*(?:is-?)?(?:active|selected|current|checked|chosen)$/i, "").replace(/^(?:active|selected|current|checked|chosen)[-_]*/i, "")).filter(Boolean);
+    // Page text, any length: a run of dashes is tried from its start only (`(?<!…)`), or a long one takes seconds.
+    const stems = own.filter((t) => STATE_CLASS.test(t)).map((t) => t.replace(/(?<![-_])[-_]*(?:is-?)?(?:active|selected|current|checked|chosen)$/i, "").replace(/^(?:active|selected|current|checked|chosen)[-_]*/i, "")).filter(Boolean);
     // Its own kind: a sibling with a class in common or its state class's stem (or no class, when it has none but the state).
     const kin = sibs.filter((c) => {
       const ct = classTokens(c);
@@ -1012,9 +1013,10 @@ export function pageText(snap: Snapshot, { maxChars = 60_000, structured = false
       walk(snap.root);
     }
   }
+  // A field's value is printed as it is, spaces and all: each run of them is tried from its start only.
   let joined = out
     .join(" ")
-    .replace(/[ \t]+\n/g, "\n")
+    .replace(/(?<![ \t])[ \t]+\n/g, "\n")
     .replace(/\n[ \t]+/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();

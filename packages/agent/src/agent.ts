@@ -610,6 +610,11 @@ export interface AgentOptions {
    */
   onSignedIn?: (e: { site: string; host: string; url: string; by: "saved" | "person" | "passkey"; password?: true; via?: string }) => void | Promise<void>;
   /**
+   * A page of `site` showed the person signed in ("Hello, Ada", "Sign out") with no sign-in under way there and none
+   * offered on it: called once a site. A host that had the saved session down as signed out has it wrong.
+   */
+  onGreeted?: (e: { site: string; host: string }) => void | Promise<void>;
+  /**
    * The task's site works by place (the start-context step's `byPlace`, read when asked: it may arrive after the run
    * starts). Then the first search waits until the run has set the site's delivery address or location (`placeGate`).
    */
@@ -1104,6 +1109,8 @@ export type StepEvent =
        * its own sign-in buttons (`choices`, scrubbed), for the form under the result to offer.
        */
       signIn?: { ways: SignInWay[]; providers: string[]; choices?: string[] };
+      /** A sign-in asked by one page of a site whose other pages showed the person signed in: the session is not lost. */
+      stillSignedIn?: boolean;
     }
   | { type: "action"; name: ToolName; input: Record<string, unknown>; target?: TargetDesc; urlBefore: string; urlAfter: string; evidence?: ActionEvidence }
   /** A site answered the same failure message `times` times after reloads or redone steps; the model was told to stop retrying it. */
@@ -1580,6 +1587,12 @@ export function answeredBefore(question: string, answered: ReadonlyArray<{ quest
 
 export interface RunShared {
   signedIn: Set<string>;
+  /** Sites a page of this run showed the person signed in to ("Hello, Ada", "Sign out"), with the words. */
+  greeted?: Map<string, string>;
+  /** Of those, the ones the host was told of (`onGreeted`). */
+  greetedTold?: Set<string>;
+  /** Of those, the ones whose page then asked to sign in again, told to the model once. */
+  askedAgain?: Set<string>;
   /** An input action (a click, typing, a form, a page's own tool) was taken in this run: data read before it may be out of date. */
   acted?: boolean;
   /** Each site's sign-in in this run (the way chosen, the identifier typed, a code on its way): `SignInFlows`. */
@@ -1616,6 +1629,8 @@ export interface RunShared {
   signingIn?: Map<string, SignInUnderWay>;
   typedLogins?: Set<string>;
   typedPasswords?: Set<string>;
+  /** Sites that took an approval on the person's phone or a passkey during a sign-in: a login used, though none was typed. */
+  approvedOn?: Set<string>;
   cameFrom?: { tab: Page; site: string } | null;
 }
 /**
@@ -2205,6 +2220,13 @@ export class Agent {
   /** Sites where a saved or entered login (not a code) was typed in this run (shared by its executors: `RunShared`). */
   private get typedLogins(): Set<string> {
     return (this.shared.typedLogins ??= new Set());
+  }
+  /**
+   * Whether a login was used on the site in this run: typed there, or, on a site that remembers the account and asks only
+   * for the rest ("Sign in with a code"), its code, link, approval or passkey taken by the site.
+   */
+  private loginUsed(site: string): boolean {
+    return this.typedLogins.has(site) || this.flows.stage(site) === "accepted" || !!this.shared.approvedOn?.has(site);
   }
   /** Sites where such a login's password went into a password field in this run (`onSignedIn`'s `password`). */
   private get typedPasswords(): Set<string> {
@@ -3401,7 +3423,11 @@ export class Agent {
     const quoted = [...text.matchAll(/["“']([^"”']{4,60})["”']/g)].map((m) => m[1]!);
     // A number with its unit word ("15 hours", "76,169 downloads") is far more specific than the
     // number alone: "15" found the 15-inch toggle at the top of Apple's specs page, not the battery.
-    const values = text.match(/[$€£₹]\s?\d[\d,.]*|\d[\d,.]*\s?(?:%|\/\w+)|\d[\d,.]*\s[A-Za-z][A-Za-z-]{2,}|\b\d{2,}[\d,.]*\b/g) ?? [];
+    // Each number is read once, whole, with its unit when it has one: the text can quote a page, and a long one tried
+    // again from each of its digits takes seconds. One with no unit gives its parts of two digits or more.
+    const values = [...text.matchAll(/[$€£₹]\s?\d[\d,.]*|\d[\d,.]*(\s?(?:%|\/\w+)|\s[A-Za-z][A-Za-z-]{2,})?/g)].flatMap((m) =>
+      m[1] || !/^\d/.test(m[0]) ? [m[0]] : (text.slice(Math.max(0, m.index - 1), m.index + m[0].length + 1).match(/\b\d\d[\d,.]*\b/g) ?? []),
+    );
     let needles = [...new Set([...quoted, ...values].map((s) => s.trim().toLowerCase()).filter((s) => s.length >= 2))];
     // A bare one- or two-digit number only when nothing better is there.
     if (needles.some((s) => !/^\d{1,2}$/.test(s))) needles = needles.filter((s) => !/^\d{1,2}$/.test(s));
@@ -3409,7 +3435,7 @@ export class Agent {
     // no number or quote to look for, and BBC's SpeciaList page stayed at its top.
     const listed = text
       .split(/[,;|\n•]|\band\b/)
-      .map((s) => s.replace(/^[^:]*:\s*/, "").replace(/\s*\(.*$/, "").trim())
+      .map((s) => s.replace(/^[^:]*:\s*/, "").replace(/(?<!\([^(\r\u2028\u2029]*)\(.*$/, "").trim())
       .filter((s) => s.length >= 4 && s.length <= 40 && /^[A-Z0-9]/.test(s))
       .map((s) => s.toLowerCase());
     needles = [...needles.sort((a, b) => b.length - a.length), ...[...new Set(listed)].filter((s) => !needles.includes(s)).sort((a, b) => b.length - a.length)].slice(0, 16);
@@ -7914,12 +7940,12 @@ export class Agent {
     const host = safeHost(snap.url);
     const site = siteOf(host);
     const s = this.signingIn.get(site);
-    // A saved or entered login counts once it was typed (on the identity provider's site, for a site
+    // A saved or entered login counts once it was used (`loginUsed`; on the identity provider's site, for a site
     // signed in through one): a guest path past the form is no sign-in. Through a provider whose own session was
     // already in the browser, nothing is typed: a session cookie of the site's, new since it sent the run there, says it.
     if (!s) return;
-    const bySession = !!s.via && !this.typedLogins.has(s.via);
-    if (s.typed && (s.via ? bySession && !s.base : !this.typedLogins.has(site))) return;
+    const bySession = !!s.via && !this.loginUsed(s.via);
+    if (s.typed && (s.via ? bySession && !s.base : !this.loginUsed(site))) return;
     // A field still holding the login typed into it is a sign-in still on its way (an email typed, its code not yet
     // asked for): an email-then-code form counted as signed in before the code page came.
     if (s.typed && snap.nodes.some((n) => n.visible && n.tag === "input" && !!n.value && this.secrets.scrub(n.value) !== n.value)) return;
@@ -7957,7 +7983,7 @@ export class Agent {
     let provider: string | null = null;
     if (s.via && !this.shared.signedIn.has(s.via)) {
       const handed = this.signingIn.get(s.via)?.cookies;
-      if (this.typedLogins.has(s.via)) provider = s.via;
+      if (this.loginUsed(s.via)) provider = s.via;
       else if (handed) {
         const now = await this.sessionCookies(s.via);
         if (now && [...now].some((k) => !handed.has(k))) provider = s.via;
@@ -7974,6 +8000,7 @@ export class Agent {
     }
     this.shared.signedIn.add(site);
     this.flows.signedIn(site);
+    this.shared.approvedOn?.delete(site);
     const { clearedMs } = this.challenge.forSite(site);
     const pw = (x: string) => (this.typedPasswords.has(x) ? { password: true as const } : {});
     const tell = async () => {
@@ -8063,6 +8090,16 @@ export class Agent {
     return `${s.why}: content missing from that page is that refusal, not a setting, location or detail the person must give.`;
   }
 
+  /** A page of the site showed the person signed in: kept for the run, and told to the host once, unless a sign-in is under way or offered there. */
+  private greeted(host: string, words: string, snap: Snapshot): void {
+    const site = siteOf(host);
+    (this.shared.greeted ??= new Map()).set(site, words);
+    const told = (this.shared.greetedTold ??= new Set());
+    if (!this.opts.onGreeted || told.has(site) || this.signingIn.has(site) || stillSigningIn(snap.nodes)) return;
+    told.add(site);
+    void Promise.resolve(this.opts.onGreeted({ site, host })).catch(() => undefined);
+  }
+
   private async checkInterruptionInner(snap: Snapshot): Promise<{ note: string; snap?: Snapshot }> {
     if (!this.opts.interruptions || this.stopRequest) return { note: "" };
     let cur = snap;
@@ -8076,6 +8113,10 @@ export class Agent {
     // 2.5 s away).
     let verified = true;
     if (c.category === "hard_block" && c.vendor === "human") ({ c, before, cur, verified } = await this.awaitWidget(c, before, cur));
+    if (c.category === "none") {
+      const hello = cur.nodes.map((n) => (n.visible ? (n.name || n.text || "").trim() : "")).find((t) => t && greetsSomeone(t));
+      if (hello) this.greeted(safeHost(before.url || cur.url || this.page.url), clip(hello, 40), cur);
+    }
     const out = await this.interruptionOn(c, before, cur, !verified);
     // Nothing in the way, and a code was given for this site a moment ago: the site's own failure message here is the
     // sign-in's answer, reloaded once.
@@ -8207,6 +8248,21 @@ export class Agent {
       // A list of ways to verify, nothing sent yet: the model picks one now, and what it leads to is handed over.
       event("left_to_model");
       return { note: this.wayChoiceNote(host, c) };
+    }
+    // One page of a site that showed the person signed in asks again (a security or settings page): not a lost session,
+    // and not a reason to ask them for a code when the answer is on pages already read. Once a site, never during a sign-in.
+    const hello = c.category === "login" && !c.signals.some((s) => s.startsWith("re-authentication step")) ? this.shared.greeted?.get(siteOf(host)) : undefined;
+    if (hello && !this.shared.askedAgain?.has(siteOf(host)) && !this.signingIn.has(siteOf(host))) {
+      (this.shared.askedAgain ??= new Set()).add(siteOf(host));
+      this.opts.onStep?.({ type: "interruption", category: c.category, vendor: c.vendor, needs: c.needs, handled: "left_to_model", host, signals: c.signals.slice(0, 8), stillSignedIn: true });
+      return {
+        note:
+          `${host} asks to sign in again for this page, but its other pages in this run showed the person signed in ("${this.secrets.scrub(hello)}"): that session is still there, and only this page asks. ` +
+          `Is what the task asks already on pages you read, or on another page of the site? Then do not sign in here: go back and finish from those pages. Never sign in again only to confirm or double-check something; where two pages differ, give both and say where each was shown. ` +
+          (this.opts.onIntervention || this.secrets.namesFor(host).length
+            ? `Only if the task itself needs what this page holds, call ask_user with kind "login", saying what it is needed for.`
+            : `If the task itself needs what this page holds, call done(success=false) saying so, with what you did find: no person is available to sign in.`),
+      };
     }
     if ((c.category === "login" || c.category === "http_auth") && this.secrets.namesFor(host).length) {
       event("credentials");
@@ -9384,6 +9440,7 @@ export class Agent {
 
   /** Tell the host an obstacle is over (it saves the site profile then); the site's policy caps the wait. The address is scrubbed (a sign-in link's token). */
   private async cleared(e: InterruptionCleared): Promise<void> {
+    if ((e.category === "push_approval" || e.category === "passkey") && !this.payFlow() && this.signingIn.has(siteOf(e.host))) (this.shared.approvedOn ??= new Set()).add(siteOf(e.host));
     const cb = this.opts.onInterruptionCleared;
     if (!cb) return;
     const { clearedMs } = this.challenge.forSite(siteOf(safeHost(this.page.url)));

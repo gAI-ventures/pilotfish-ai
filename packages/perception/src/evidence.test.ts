@@ -320,3 +320,17 @@ describe("the outcome line (row 7)", () => {
     expect(outcomeLine(ev, { compactUrls: true })).toContain('sort: "x" → "y"');
   });
 });
+
+describe("the note of a tab that closed itself", () => {
+  const page = { nodes: [], url: "https://shop.test/p", title: "t", scroll: { x: 0, y: 0 } } as unknown as Snapshot;
+  const at = (url: string) => diffSnapshots(page, page, { facts: { tabClosed: `Tab t2 closed; back in t1 (${url}).` } }).outcome;
+  it("loses its last full stop, and no other", () => {
+    expect(at("https://shop.test/a...b")).toBe("Tab t2 closed; back in t1 (https://shop.test/a...b)");
+  });
+  it("an address that is a run of dots is read at once", () => {
+    const url = `https://shop.test/#${".".repeat(60_000)}`;
+    const t = performance.now();
+    expect(at(url)).toBe(`Tab t2 closed; back in t1 (${url})`);
+    expect(performance.now() - t).toBeLessThan(1_000);
+  });
+});
