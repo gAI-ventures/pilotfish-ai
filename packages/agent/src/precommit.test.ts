@@ -369,3 +369,17 @@ describe("a cart's quantity against a count of things (30 Nov, live)", () => {
     expect(qty.map((x) => x.want)).toEqual(["3 packs"]);
   });
 });
+
+describe("a long number on the page", () => {
+  it("is read at once for a quantity, and one after it is still found", () => {
+    const page = `${"1".repeat(30_000)}_ order no.\nGreen tea 2 x 250 g`;
+    const t = performance.now();
+    expect(quantityShown({ value: 0.5, unit: "kg" }, page)).toBe(true);
+    expect(quantityShown({ value: 3, unit: "pack" }, page)).toBe(false);
+    expect(performance.now() - t).toBeLessThan(1_000);
+  });
+  it("a pack size after other digits is read as before", () => {
+    expect(quantityShown({ value: 3, unit: "kg" }, "Rice 12.1.5 kg x 2")).toBe(true);
+    expect(quantityShown({ value: 1, unit: "l" }, "10 2 x 500 ml")).toBe(true);
+  });
+});

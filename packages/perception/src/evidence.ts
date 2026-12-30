@@ -248,7 +248,8 @@ export function diffSnapshots(
 export function outcomeLine(ev: ActionEvidence, { compactUrls = false }: { compactUrls?: boolean } = {}): string {
   const parts: string[] = [];
   const http = ev.status !== undefined ? ` (HTTP ${ev.status})` : "";
-  if (ev.tabClosed) parts.push(ev.tabClosed.replace(/[.\s]+$/, ""));
+  // The note holds a page's address, which can be a run of dots a million long: tried from its start only.
+  if (ev.tabClosed) parts.push(ev.tabClosed.replace(/(?<![.\s])[.\s]+$/, ""));
   if (ev.newTab) parts.push(`opened a new tab ${ev.newTab.id}: ${ev.newTab.url}${http}; now working in it (switch_tab goes back)`);
   else if (ev.loadError) parts.push(`the page did not load: ${ev.loadError} for ${ev.loadUrl ?? ev.urlAfter}`);
   else if (ev.pending) parts.push(`still loading ${ev.pending.url} (asked for ${(ev.pending.ms / 1000).toFixed(1)} s ago, not arrived yet)`);
