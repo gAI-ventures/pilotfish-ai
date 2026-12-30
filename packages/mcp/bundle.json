@@ -26,6 +26,7 @@
     "agent/src/sign-in-flow.ts",
     "agent/src/sign-in.ts",
     "agent/src/tabs.ts",
+    "agent/src/toggle-state.ts",
     "agent/src/tools.ts",
     "agent/src/usage.ts",
     "browser/src/attach.ts",
