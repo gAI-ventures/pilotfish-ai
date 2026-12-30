@@ -3401,9 +3401,11 @@ export class Agent {
     const quoted = [...text.matchAll(/["“']([^"”']{4,60})["”']/g)].map((m) => m[1]!);
     // A number with its unit word ("15 hours", "76,169 downloads") is far more specific than the
     // number alone: "15" found the 15-inch toggle at the top of Apple's specs page, not the battery.
-    // The last branch steps over a number none of the others take, so a long one (the text can quote a page) is not tried
-    // again from each of its digits.
-    const values = [...text.matchAll(/[$€£₹]\s?\d[\d,.]*|\d[\d,.]*\s?(?:%|\/\w+)|\d[\d,.]*\s[A-Za-z][A-Za-z-]{2,}|\b\d\d[\d,.]*\b|(\d+(?:[,.]+\d(?!\d))*)/g)].filter((m) => m[1] === undefined).map((m) => m[0]);
+    // Each number is read once, whole, with its unit when it has one: the text can quote a page, and a long one tried
+    // again from each of its digits takes seconds. One with no unit gives its parts of two digits or more.
+    const values = [...text.matchAll(/[$€£₹]\s?\d[\d,.]*|\d[\d,.]*(\s?(?:%|\/\w+)|\s[A-Za-z][A-Za-z-]{2,})?/g)].flatMap((m) =>
+      m[1] || !/^\d/.test(m[0]) ? [m[0]] : (text.slice(Math.max(0, m.index - 1), m.index + m[0].length + 1).match(/\b\d\d[\d,.]*\b/g) ?? []),
+    );
     let needles = [...new Set([...quoted, ...values].map((s) => s.trim().toLowerCase()).filter((s) => s.length >= 2))];
     // A bare one- or two-digit number only when nothing better is there.
     if (needles.some((s) => !/^\d{1,2}$/.test(s))) needles = needles.filter((s) => !/^\d{1,2}$/.test(s));
