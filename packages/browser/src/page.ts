@@ -1508,7 +1508,7 @@ export class Page {
     let prev = -1;
     let stable = 0;
     const noise = (url: string) => isNoiseRequest(url, safeHost(this.url));
-    while (Date.now() < deadline) {
+    while (Date.now() < deadline && !this.closedReason) {
       const m = await this.main
         .evaluate<{ len: number; n: number; rs: string; ct: string }>(
           `(() => ({ len: document.body ? document.body.innerText.length : 0, n: document.querySelectorAll('a[href],button,input,select,textarea,[role=button],[role=link]').length, rs: document.readyState, ct: document.contentType }))()`,

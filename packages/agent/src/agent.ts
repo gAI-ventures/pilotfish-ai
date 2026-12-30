@@ -97,6 +97,8 @@ const LINKS_IN_VIEW_JS = `[...document.links].filter((a) => { const r = a.getBou
 export const PERSON_STEPS_BACK = 8;
 /** An ask_user that took at least this long waited on the person (an answer from a code source or a sent-back question is quicker). */
 export const PERSON_ANSWER_MS = 2_000;
+/** How long the page behind a prompt that went away gets to draw before it is judged and shown (`lookPast`). */
+const PAST_DRAW_MS = 4_000;
 /** After an action that loads a new document, how long a page that is still loading and shows almost nothing is waited for. */
 export const SHELL_WAIT_MS = 8_000;
 /** A page showing fewer characters than this, while its document or requests are still loading, is an app's empty shell. */
@@ -9242,13 +9244,13 @@ export class Agent {
     // be drawn anew, or not drawn yet on a page HUMAN reloaded. Still this check (the next steps and the person get
     // it), never a hard block that ends the run, nor a pass because a cookie or the URL changed on the way.
     const bare = (r: Interruption): boolean => r.category === "hard_block" && r.vendor === "human" && x.c.vendor === "human" && isChallenge(x.c.category);
+    const onCheck = (r: Interruption): boolean => r.category === "hard_block" || (isChallenge(r.category) && (r.blocking || !!r.inPage));
     // What the page shows now: "clear" (no check on it, blocking or drawn in it, and no block page: whatever else
     // it shows, a sign-in form say, is past this check, for the next look to take), "check" (a check or a block
     // page is on it: x.c and x.before become it), "bare" (see above: x.c stays), or "unknown" (not read).
     const see = async (): Promise<"clear" | "check" | "bare" | "unknown"> => {
-      const next = await captureSnapshot(this.page, { viewportBand: 1, previous: x.cur }).catch(() => null);
-      if (!next) return "unknown";
-      const read = await readPage(this.page, next);
+      const read = await this.lookPast(x.cur, (r) => !onCheck(r.result));
+      if (!read) return "unknown";
       x.cur = read.snap;
       // Not read: x.c and x.before keep the last reading; never "clear".
       if (read.state === "unknown") return "unknown";
@@ -9261,7 +9263,7 @@ export class Agent {
         x.cur = w.cur;
         r = { result: w.c, input: w.before };
       }
-      if (r.result.category !== "hard_block" && !(isChallenge(r.result.category) && (r.result.blocking || r.result.inPage))) return "clear";
+      if (!onCheck(r.result)) return "clear";
       if (bare(r.result)) return "bare";
       x.c = r.result;
       x.before = r.input;
@@ -9376,9 +9378,8 @@ export class Agent {
     // Whether the last look was read as one document (still_there says "still shows it" only then).
     let verified = true;
     const check = async (): Promise<Snapshot | null> => {
-      const next = await captureSnapshot(this.page, { viewportBand: 1, previous: last }).catch(() => null);
-      if (!next) return (verified = false), null;
-      const read = await readPage(this.page, next);
+      const read = await this.lookPast(last, (r) => isResolved(req.category, before, r.input));
+      if (!read) return (verified = false), null;
       last = read.snap;
       verified = read.state === "known";
       // Not read: nothing is learned (bare, seen and the end keep the last reading), and nothing is passed.
@@ -9516,6 +9517,23 @@ export class Agent {
   }
 
   /**
+   * One look at a page that may be past a prompt (`past` says so of a reading). A new document shows no prompt from the
+   * moment it commits, before its server has sent any of its content: such a look said "handled, continue from here"
+   * over an empty page, and took a refused code for an accepted one. So a look that reads as past is taken again once
+   * the page has drawn, and that one counts. Null: the page could not be captured.
+   */
+  private async lookPast(previous: Snapshot, past: (r: { result: Interruption; input: InterruptInput }) => boolean): Promise<PageRead | null> {
+    const look = async (prev: Snapshot): Promise<PageRead | null> => {
+      const snap = await captureSnapshot(this.page, { viewportBand: 1, previous: prev }).catch(() => null);
+      return snap ? await readPage(this.page, snap) : null;
+    };
+    const first = await look(previous);
+    if (!first || first.state === "unknown" || !past(first)) return first;
+    await this.page.waitForContent(PAST_DRAW_MS).catch(() => false);
+    return await look(first.snap);
+  }
+
+  /**
    * Watch the page a few seconds after a code or link was used: has the prompt gone? `r` is the last look's
    * classification. `stretch` multiplies the site's awaitGoneMs (a code that cannot be tried again).
    */
@@ -9526,11 +9544,10 @@ export class Agent {
     // A code usually takes effect at once, so the first look is early; the rest are pollMs apart.
     for (let waited = 0; waited < awaitGoneMs * stretch; waited += pollMs) {
       await sleep(waited ? pollMs : Math.min(300, pollMs));
-      next = await captureSnapshot(this.page, { viewportBand: 1, previous: next }).catch(() => next);
-      const read = await readPage(this.page, next);
-      next = read.snap;
+      const read = await this.lookPast(next, (r) => isResolved(category, before, r.input));
+      if (read) next = read.snap;
       // Not read: not gone on this look; the last reading stands.
-      if (read.state === "unknown") continue;
+      if (!read || read.state === "unknown") continue;
       const r = { result: read.result, input: read.input };
       last = r;
       if (isResolved(category, before, r.input)) return { gone: true, snap: next, r };
