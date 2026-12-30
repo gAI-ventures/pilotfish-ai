@@ -31,7 +31,7 @@ PILOTFISH_ALLOW_PRIVATE=1, PILOTFISH_SECRETS (JSON), PILOTFISH_INTERVENTION_TIME
 PILOTFISH_ALLOW_SCREENSHOTS=1, PILOTFISH_MCP_TOKEN (HTTP bearer token), PILOTFISH_CHROME,
 PILOTFISH_CONNECT (work in your own running browser: chrome, edge, brave, auto, or a debugging address).`;
 
-async function main(): Promise<void> {
+function parseOptions() {
   const { values } = parseArgs({
     options: {
       http: { type: "boolean", default: false },
@@ -49,11 +49,24 @@ async function main(): Promise<void> {
     process.stderr.write(`${USAGE}\n`);
     return;
   }
+  const port = Number(values.port);
+  if (!/^\d+$/.test(values.port) || port > 65535) {
+    throw new Error("--port must be an integer from 0 to 65535");
+  }
+  return { http: values.http, host: values.host, port };
+}
+
+async function main(): Promise<void> {
+  let options: ReturnType<typeof parseOptions>;
   let config: McpConfig;
   try {
+    options = parseOptions();
+    if (!options) return;
     config = configFromEnv();
   } catch (e) {
-    process.stderr.write(`pilotfish-mcp: ${(e as Error).message}\n`);
+    // parseArgs can append several lines of advice to the diagnostic.
+    const message = e instanceof Error ? e.message : String(e);
+    process.stderr.write(`pilotfish-mcp: ${message.split(/[\r\n\u2028\u2029]/, 1)[0]}\n`);
     process.exit(2);
   }
   // The person's own browser not reachable (remote debugging off): the steps now, where the person starting the server
@@ -63,7 +76,7 @@ async function main(): Promise<void> {
       () => undefined,
       (e: unknown) => process.stderr.write(`pilotfish-mcp: ${e instanceof Error ? e.message : String(e)}\n`),
     );
-  if (values.http) await serveHttp(config, values.host, Number(values.port));
+  if (options.http) await serveHttp(config, options.host, options.port);
   else await serveStdio(config);
 }
 
