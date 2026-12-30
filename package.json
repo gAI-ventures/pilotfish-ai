@@ -33,7 +33,7 @@
     "reef:update": "node scripts/e2e.mjs reef --update"
   },
   "devDependencies": {
-    "@types/node": "^25.0.0",
+    "@types/node": "^25.9.13",
     "@types/ws": "^8.18.0",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.0",

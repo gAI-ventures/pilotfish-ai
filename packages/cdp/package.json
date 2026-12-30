@@ -15,7 +15,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "devtools-protocol": "^0.0.1710668",
+    "devtools-protocol": "^0.0.1781925",
     "ws": "^8.18.0"
   },
   "repository": {
