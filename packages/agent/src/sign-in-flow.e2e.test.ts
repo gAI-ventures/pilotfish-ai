@@ -414,6 +414,48 @@ describe.skipIf(!E2E)("the harness-owned sign-in (scripted model)", () => {
     }
   }, 90_000);
 
+  it("signing in on the one page that asks again: the system goes back to the signed-in page once, asks nobody; opened again, it asks", async () => {
+    const go = (path: string) => [{ name: "navigate", input: { url: `${origin}${path}` } }];
+    const ask = [{ name: "ask_user", input: { kind: "login", question: "Please sign in." } }];
+    const starts: Array<[string, (s: string) => Array<{ name: string; input: Record<string, unknown> }>, boolean]> = [
+      ["asks the person", () => ask, true],
+      ["presses its button", (s) => [{ name: "click", input: { ref: lastRef(s, /button.*Sign in/) } }], true],
+      ["types a saved login", (s) => [{ name: "type", input: { ref: lastRef(s, /input.*Email|Email.*input|textbox.*Email/), text: "{{acct_user}}" } }], true],
+      ["asks something else", () => [{ name: "ask_user", input: { kind: "question", question: "Which of the two shops do you mean?" } }], false],
+    ];
+    for (const [what, act, held] of starts) {
+      reset();
+      const p = await browser.newPage();
+      const asked: string[] = [];
+      const urls: string[] = [];
+      const { client, seen } = scripted((s, turn) => (urls.push(p.url), turn === 0 ? go("/me") : turn === 1 ? go("/me/security") : turn === 2 ? act(s) : turn === 3 && held ? go("/me/security") : turn === 4 && held ? ask : done("Ada")));
+      await agentFor(p, client, {
+        secrets: { acct_user: { value: "ada@example.com", allowedHosts: ["127.0.0.1"] } },
+        onIntervention: async (req: InterventionRequest) => (asked.push(`${req.category} ${urls.length}`), { status: "cancel" as const }),
+      }).run("tell me the name on my account");
+      expect(seen.filter((s) => /Not done, and nobody was asked/.test(s)).length > 0, what).toBe(held);
+      if (held) {
+        expect(urls[3], what).toBe(`${origin}/me`);
+        // Opened again on purpose: the sign-in goes ahead, asked once and only then.
+        expect(asked, what).toEqual(["login 5"]);
+      }
+      await p.close();
+    }
+  }, 120_000);
+
+  it("giving up because the one page asks again: sent there once; a finished answer, or no way to sign in, is taken as it is", async () => {
+    const give = (success: boolean) => [{ name: "done", input: { success, result: "That page asks to sign in." } }];
+    for (const [success, person, sent] of [[false, true, true], [true, true, false], [false, false, false]] as const) {
+      reset();
+      const p = await browser.newPage();
+      const { client, seen } = scripted((_s, turn) => (turn < 2 ? [{ name: "navigate", input: { url: `${origin}${["/me", "/me/security"][turn]}` } }] : give(success)));
+      const r = await agentFor(p, client, person ? { onIntervention: async () => ({ status: "cancel" as const }) } : {}).run("tell me the name on my account");
+      expect(r.success).toBe(success);
+      expect(seen.filter((s) => /asked to sign in again and was left/.test(s)).length, `${success} ${person}`).toBe(sent ? 1 : 0);
+      await p.close();
+    }
+  }, 90_000);
+
   for (const [way, link, counts] of [
     ["the code alone", /Sign in with a code/, true],
     ["an approval on the phone", /Sign in with our app/, true],

@@ -1593,6 +1593,12 @@ export interface RunShared {
   greetedTold?: Set<string>;
   /** Of those, the ones whose page then asked to sign in again, told to the model once. */
   askedAgain?: Set<string>;
+  /** The page asking again, by its document, and the page of the site that showed the person signed in: `reaskGuard` goes back to it once. */
+  reask?: { site: string; doc: string | null; back: string };
+  /** The page that asked again and was not signed in to since: a run giving up is sent there once (`reaskGiveUp`). */
+  reaskLeft?: { site: string };
+  /** The address of the page each `greeted` site last showed the person signed in on. */
+  greetedAt?: Map<string, string>;
   /** An input action (a click, typing, a form, a page's own tool) was taken in this run: data read before it may be out of date. */
   acted?: boolean;
   /** Each site's sign-in in this run (the way chosen, the identifier typed, a code on its way): `SignInFlows`. */
@@ -4552,6 +4558,8 @@ export class Agent {
       }
     }
 
+    const reask = await this.reaskGuard(name, input);
+    if (reask) return reask;
     // A sign-in code on its way: no send or resend press, and no second submit of the phone or email (`SignInFlows`).
     const waitCode = this.codeWaitGuard(name, input);
     if (waitCode) return refusal(waitCode);
@@ -5585,6 +5593,58 @@ export class Agent {
     return { note: `The page asked for a passkey or security key; the harness pressed its "${clip(Agent.controlWords(ctl), 50)}" to sign in another way.${next}`, snap: look.snap };
   }
 
+  /**
+   * One page of a site that shows the person signed in asks again, and the model, told so, starts signing in there
+   * (asks the person, presses the sign-in, types a login): the first time, the system goes back to the page that showed
+   * them signed in instead. The task mostly has its answer there; when it needs that page, opening it again asks as
+   * usual. 30 Dec, a real run: told in words only, the model used up a code to double-check a name it had read.
+   */
+  private async reaskGuard(name: ToolName, input: Record<string, unknown>): Promise<ToolOutcome | null> {
+    const r = this.shared.reask;
+    if (!r) return null;
+    if (this.page.documentId !== r.doc || siteOf(safeHost(this.page.url)) !== r.site) {
+      this.shared.reask = undefined;
+      return null;
+    }
+    if (!this.startsSignIn(name, input)) return null;
+    this.shared.reask = undefined;
+    // A sign-in drawn over the page that greets them is the same address: nothing to go back to.
+    const there = () => this.page.url.split("#")[0] === r.back.split("#")[0];
+    const out = await this.withEvidence(
+      async () => {
+        if (!there()) await this.page.goBack().catch(() => false);
+        if (!there()) await this.page.navigate(r.back);
+      },
+      `${name}: not done (still signed in)`,
+      () =>
+        `Not done, and nobody was asked: ${r.site} still has the person signed in, and only that one page asked again. The system went back to ${this.secrets.scrub(safePath(r.back))}, which shows them signed in. ` +
+        `Does this page, or one already read, hold what the task asks? Then finish from them. Does only that one page hold it? Then open it again and sign in there: that now goes ahead, and is right. Never report the task as not possible because that page asks to sign in.`,
+    );
+    return { ...out, halt: true };
+  }
+
+  /** Giving up with the one page that asked again never signed in to, though someone or a saved login could: sent there once. */
+  private reaskGiveUp(input: Record<string, unknown>): string | null {
+    const left = this.shared.reaskLeft;
+    if (!left || input["success"] === true) return null;
+    this.shared.reaskLeft = undefined;
+    if (!this.opts.onIntervention && !this.secrets.namesFor(left.site).length) return null;
+    return (
+      `Not finished yet: a page of ${left.site} asked to sign in again and was left. If what the task asks is only there, open that page again and sign in (ask_user with kind "login", or the saved login): that goes ahead now. ` +
+      `If the pages already read answer the task, call done with success=true and what they show.`
+    );
+  }
+
+  /** Whether the action starts signing in on the page: the person asked for a login or a code, a saved or given login typed, or the page's sign-in, code or continue control pressed. */
+  private startsSignIn(name: ToolName, input: Record<string, unknown>): boolean {
+    if (name === "ask_user") return ["login", "code"].includes(String(input["kind"])) || (input["kind"] !== "control" && input["kind"] !== "check" && /\b(?:sign|log)(?:ing)?[- ]?in(?:to)?\b|\blogin\b|\bpassword\b|\b(?:verification|one[- ]time) code\b/i.test(JSON.stringify(input)));
+    if (/\{\{\s*\w+\s*\}\}/.test(JSON.stringify(input)) && name !== "done") return true;
+    if (name !== "click") return false;
+    const n = (this.turnSnapshot ?? this.lastSnapshot)?.byRef.get(String(input["ref"]));
+    const words = n ? `${n.name ?? ""} ${n.text ?? ""}` : "";
+    return SIGN_IN_PRESS.test(words) && !NOT_CODE_SUBMIT.test(words);
+  }
+
   private async executeInner(name: ToolName, input: Record<string, unknown>): Promise<ToolOutcome> {
     let dismissed = "";
     // A site that works by place: its delivery address or location is set before the first search (`placeGate`).
@@ -6591,7 +6651,7 @@ export class Agent {
           // Giving up with most of the leg's steps unused and nothing named that stopped it: sent back once to carry on.
           // Options named and never opened: opened first; then a choice left to the person while they are there, asked
           // now; each once a run, before the rest.
-          const keepGoing = this.sendBack(input);
+          const keepGoing = this.reaskGiveUp(input) ?? this.sendBack(input);
           if (keepGoing) return refusal(keepGoing);
           // A pay step still under way: what its page says now is its outcome (reported once).
           if (this.payFlow()) {
@@ -8094,6 +8154,7 @@ export class Agent {
   private greeted(host: string, words: string, snap: Snapshot): void {
     const site = siteOf(host);
     (this.shared.greeted ??= new Map()).set(site, words);
+    if (snap.url) (this.shared.greetedAt ??= new Map()).set(site, snap.url);
     const told = (this.shared.greetedTold ??= new Set());
     if (!this.opts.onGreeted || told.has(site) || this.signingIn.has(site) || stillSigningIn(snap.nodes)) return;
     told.add(site);
@@ -8254,6 +8315,9 @@ export class Agent {
     const hello = c.category === "login" && !c.signals.some((s) => s.startsWith("re-authentication step")) ? this.shared.greeted?.get(siteOf(host)) : undefined;
     if (hello && !this.shared.askedAgain?.has(siteOf(host)) && !this.signingIn.has(siteOf(host))) {
       (this.shared.askedAgain ??= new Set()).add(siteOf(host));
+      const back = this.shared.greetedAt?.get(siteOf(host));
+      if (back) this.shared.reask = { site: siteOf(host), doc: this.page.documentId, back };
+      this.shared.reaskLeft = { site: siteOf(host) };
       this.opts.onStep?.({ type: "interruption", category: c.category, vendor: c.vendor, needs: c.needs, handled: "left_to_model", host, signals: c.signals.slice(0, 8), stillSignedIn: true });
       return {
         note:
@@ -8264,6 +8328,7 @@ export class Agent {
             : `If the task itself needs what this page holds, call done(success=false) saying so, with what you did find: no person is available to sign in.`),
       };
     }
+    if (c.category === "login" && this.shared.reaskLeft?.site === siteOf(host)) this.shared.reaskLeft = undefined;
     if ((c.category === "login" || c.category === "http_auth") && this.secrets.namesFor(host).length) {
       event("credentials");
       // A saved login is about to be used: the sign-in is finished once a page of the site is past it.
@@ -11544,6 +11609,8 @@ export function resendBrief(host: string, kind: "code" | "link", control: { ref?
 
 /** A button's name that sends a code (Verify, Continue, Submit, Sign in), and ones that never do (Resend, Back). */
 const CODE_SUBMIT = /\b(verify|submit|continue|confirm|next|sign ?in|log ?in|done|proceed|validate)\b/i;
+/** A control that goes on with a sign-in: its submit, its code, passkey or password way, a provider's button. */
+const SIGN_IN_PRESS = /\b(?:sign|log)[- ]?in\b|\blogin\b|\b(?:continue|next|submit|verify|code|otp|passkey|password)\b/i;
 const NOT_CODE_SUBMIT = /\b(resend|send (it )?again|new code|back|cancel|change|edit|close|didn.?t|another|skip)\b/i;
 
 /**
