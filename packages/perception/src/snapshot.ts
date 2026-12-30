@@ -1062,23 +1062,27 @@ const NAME_FROM_CONTENT = new Set([
   "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem",
 ]);
 
-/** The native checkboxes and radios in `n`'s subtree, up to two (enough to tell one from several). */
-function togglesIn(n: SnapNode, found: SnapNode[] = []): SnapNode[] {
-  for (const c of n.children) {
-    if (found.length > 1) break;
-    if (c.tag === "input" && /^(checkbox|radio)$/i.test(c.attrs["type"] ?? "")) found.push(c);
-    else togglesIn(c, found);
+/** A native checkbox or radio. */
+const isToggle = (n: SnapNode): boolean => n.tag === "input" && /^(checkbox|radio)$/i.test(n.attrs["type"] ?? "");
+
+/**
+ * How many of `these` lie inside each element, counted once for a whole capture. Counting them again under every box a
+ * toggle is drawn in walked the page once per toggle: 4.5 s on a page of 4,500 (30 Dec).
+ */
+function countInside(nodes: readonly SnapNode[], these: (n: SnapNode) => boolean): (n: SnapNode) => number {
+  const inside = new Map<SnapNode, number>();
+  // Parents come before their children, so from the end every element is complete before it is added to its parent.
+  for (let i = nodes.length - 1; i >= 0; i--) {
+    const n = nodes[i]!;
+    const k = (inside.get(n) ?? 0) + (these(n) ? 1 : 0);
+    if (k && n.parent) inside.set(n.parent, (inside.get(n.parent) ?? 0) + k);
   }
-  return found;
+  return (n) => inside.get(n) ?? 0;
 }
 
-/** Every element and text under `n`, except what is inside `skip`. */
-function* under(n: SnapNode, skip?: SnapNode | null): Generator<SnapNode> {
-  for (const c of n.children) {
-    if (c === skip) continue;
-    yield c;
-    yield* under(c, skip);
-  }
+/** Whether anything under `n`, except `skip` and what is inside it, passes `test`. */
+function someUnder(n: SnapNode, test: (n: SnapNode) => boolean, skip?: SnapNode | null): boolean {
+  return n.children.some((c) => c !== skip && (test(c) || someUnder(c, test, skip)));
 }
 
 /** Something else to press or fill in: a link, a field or a button, as opposed to the box a page draws for a toggle. */
@@ -1091,15 +1095,22 @@ function besideRow(n: SnapNode, row: SnapNode): boolean {
   return !!n.rect && !!row.rect && n.rect.y < row.rect.y + row.rect.height - 1 && n.rect.y + n.rect.height > row.rect.y + 1;
 }
 
-/** The words on `row`'s line, from the nearest box around it that has any: a switch's name, beside the switch. */
-function wordsBeside(row: SnapNode): string {
-  const inField = (n: SnapNode | null, top: SnapNode): boolean => !!n && n !== top && ((isOtherControl(n) && n.role !== "link") || inField(n.parent, top));
-  for (let a = row.parent, k = 0; a && a.tag !== "#document" && k < 4; a = a.parent, k++) {
-    if (togglesIn(a).length > 1) break;
-    const words = [...under(a, row)].filter((n) => n.text && besideRow(n, row) && !inField(n.parent, a)).map((n) => n.text);
-    if (words.length) return words.join(" ");
-  }
-  return "";
+/**
+ * The words on `row`'s line, from the nearest box around it that has any: a switch's name, beside the switch. A box
+ * that `shared` says holds another toggle's row too is not this one's.
+ */
+function wordsBeside(row: SnapNode, shared: (n: SnapNode) => boolean): string {
+  const words: string[] = [];
+  const read = (n: SnapNode) => {
+    for (const c of n.children) {
+      if (c === row) continue;
+      if (c.text && besideRow(c, row)) words.push(c.text);
+      // A field's or a button's words are its own; a link's are part of the sentence it is in.
+      if (!isOtherControl(c) || c.role === "link") read(c);
+    }
+  };
+  for (let a = row.parent, k = 0; a && a.tag !== "#document" && k < 4 && !shared(a) && !words.length; a = a.parent, k++) read(a);
+  return words.join(" ");
 }
 
 /** The size of an option's row: no taller than 120 px, and wide enough to press. */
@@ -1110,10 +1121,10 @@ const rowSized = (n: SnapNode): boolean => n.visible && !!n.rect && !n.attrs["__
  * the terms") or it has no box of its own (display: contents), the first thing it draws that holds no other control.
  */
 function labelTarget(label: SnapNode): SnapNode | null {
-  const onControl = (r: Rect) => [...under(label)].some((n) => isOtherControl(n) && !!n.rect && Math.abs(n.rect.x + n.rect.width / 2 - r.x - r.width / 2) <= n.rect.width / 2 && Math.abs(n.rect.y + n.rect.height / 2 - r.y - r.height / 2) <= n.rect.height / 2);
+  const onControl = (r: Rect) => someUnder(label, (n) => isOtherControl(n) && !!n.rect && Math.abs(n.rect.x + n.rect.width / 2 - r.x - r.width / 2) <= n.rect.width / 2 && Math.abs(n.rect.y + n.rect.height / 2 - r.y - r.height / 2) <= n.rect.height / 2);
   if (rowSized(label) && !onControl(label.rect!)) return label;
   if (!rowSized(label) && !label.boxless) return null;
-  const drawn = label.children.find((c) => c.nodeType === 1 && c.tag !== "input" && rowSized(c) && !isOtherControl(c) && ![...under(c)].some(isOtherControl));
+  const drawn = label.children.find((c) => c.nodeType === 1 && c.tag !== "input" && rowSized(c) && !isOtherControl(c) && !someUnder(c, isOtherControl));
   return drawn ?? (label.boxless ? null : label);
 }
 
@@ -1123,19 +1134,18 @@ function labelTarget(label: SnapNode): SnapNode | null {
  * words on the same line (the option's price) belong to it, unless the page made the larger box one target (a card with
  * its own listener); another control, or the page or form itself, never does.
  */
-function drawnRow(input: SnapNode): SnapNode | null {
+function drawnRow(input: SnapNode, toggles: (n: SnapNode) => number): SnapNode | null {
   let row: SnapNode | null = null;
   for (let a = input.parent, k = 0; a && k < 4; a = a.parent, k++) {
     if (a.tag === "#document" || a.tag === "html" || a.tag === "body" || a.tag === "label" || a.isIframe) break;
     if (!a.visible || !a.rect || a.attrs["__pe"]) continue;
-    if (!rowSized(a) || togglesIn(a).length > 1) break;
-    const added = [...under(a, row)];
+    if (!rowSized(a) || toggles(a) > 1) break;
     if (row && a.tag === "form") break;
-    if ((row || a.tag === "form") && added.some(isOtherControl)) break;
+    if ((row || a.tag === "form") && someUnder(a, isOtherControl, row)) break;
     // The page draws a toggle of its own, named and pressable, and keeps the hidden input in step with it.
-    if (added.some((n) => n.interactive && n.name && n.tag !== "input" && /^(checkbox|radio|switch)$/.test(n.role))) break;
+    if (someUnder(a, (n) => n.interactive && !!n.name && n.tag !== "input" && /^(checkbox|radio|switch)$/.test(n.role), row)) break;
     const r = row;
-    if (r && !a.interactive && textOf(r) && added.some((n) => n.text && n.rect && !besideRow(n, r))) break;
+    if (r && !a.interactive && textOf(r) && someUnder(a, (n) => !!n.text && !!n.rect && !besideRow(n, r), r)) break;
     row = a;
   }
   return row;
@@ -1151,12 +1161,21 @@ function drawnRow(input: SnapNode): SnapNode | null {
  * one, the box it is drawn as (`drawnRow`). Until 30 Dec it was the highest box of a row's height, label or not: on a
  * short page that was the form or the body, and the click landed in its middle and ticked nothing.
  */
-function lendHiddenToggles(nodes: SnapNode[]): boolean {
+export function lendHiddenToggles(nodes: SnapNode[]): boolean {
   let changed = false;
   // A hidden input's visible <label for=…> elsewhere in its document (a segmented control: `<input class="btn-check"
   // id="rt"><label class="btn" for="rt">Round trip</label>`, the inputs side by side in one group, so no box holds one alone).
   const labelsFor = new Map<string, SnapNode>();
   for (const n of nodes) if (n.tag === "label" && n.attrs["for"] && n.visible && n.rect && !labelsFor.has(`${n.frameId}#${n.attrs["for"]}`)) labelsFor.set(`${n.frameId}#${n.attrs["for"]}`, n);
+  const toggles = countInside(nodes, isToggle);
+  // The labels beside a toggle: with its input elsewhere, such a label marks a row as the toggle itself does.
+  const besides = new Set<SnapNode>();
+  for (const n of nodes) {
+    const l = isToggle(n) && n.attrs["id"] ? labelsFor.get(`${n.frameId}#${n.attrs["id"]}`) : undefined;
+    if (l) besides.add(l);
+  }
+  const labels = countInside(nodes, (n) => besides.has(n));
+  const lent = new Set<SnapNode>();
   for (const input of nodes) {
     // Hidden: not drawn (display none, visibility hidden, opacity 0), or drawn as a speck (an "sr-only" box of 1 px).
     const speck = input.visible && !!input.rect && input.rect.width <= 2 && input.rect.height <= 2;
@@ -1165,19 +1184,23 @@ function lendHiddenToggles(nodes: SnapNode[]): boolean {
     if (type !== "checkbox" && type !== "radio") continue;
     let label = input.parent;
     while (label && label.tag !== "label") label = label.isIframe ? null : label.parent;
-    // A <label for=…> that names another element is not this one's.
-    if (label && label.attrs["for"] !== undefined && label.attrs["for"] !== input.attrs["id"]) label = null;
-    let row = (label && togglesIn(label).length === 1 ? labelTarget(label) : null) ?? drawnRow(input);
+    // A <label for=…> that names another element is not this one's, nor is one around several toggles.
+    if (label && ((label.attrs["for"] !== undefined && label.attrs["for"] !== input.attrs["id"]) || toggles(label) > 1)) label = null;
+    const within = (label && labelTarget(label)) ?? drawnRow(input, toggles);
     const forLabel = input.attrs["id"] ? labelsFor.get(`${input.frameId}#${input.attrs["id"]}`) : undefined;
-    if (forLabel && forLabel.rect && forLabel.rect.height <= 120 && togglesIn(forLabel).length === 0) row = forLabel;
+    const row = forLabel && forLabel.rect && forLabel.rect.height <= 120 && toggles(forLabel) === 0 ? forLabel : within;
     if (!row || row.attrs["__pe"] || /^(button|a|select|textarea)$/.test(row.tag)) continue;
     if (speck) input.interactive = false;
     row.interactive = true;
     row.inInteractive = false;
     if (row.role === "button" || !INTERACTIVE_ROLES.has(row.role)) row.role = type;
     if (input.checked) row.checked = true;
-    const own = label && [...under(label)].includes(row) ? label : row;
-    if (!row.name) row.name = (textOf(own) || input.name || input.attrs["aria-label"] || wordsBeside(row)).replace(/\s+/g, " ").trim().slice(0, 120);
+    changed = true;
+    // Several inputs under one id share its label: named and folded once.
+    if (lent.has(row)) continue;
+    lent.add(row);
+    const own = label && row === within ? label : row;
+    if (!row.name) row.name = (textOf(own) || input.name || input.attrs["aria-label"] || wordsBeside(row, (n) => toggles(n) > 1 || labels(n) > 1)).replace(/\s+/g, " ").trim().slice(0, 120);
     row.identity = identityOf(row);
     const fold = (n: SnapNode) => {
       for (const c of n.children) {
@@ -1187,7 +1210,6 @@ function lendHiddenToggles(nodes: SnapNode[]): boolean {
       }
     };
     fold(row);
-    changed = true;
   }
   return changed;
 }
