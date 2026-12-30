@@ -11,7 +11,8 @@ from opening it to finishing its steps, measured on every pull request in a real
 | [frame-form](../reef/frame-form/) | 5 | 1,225 | 306 |
 | [late-rerender](../reef/late-rerender/) | 3 | 730 | 183 |
 | [shadow-checkout](../reef/shadow-checkout/) | 3 | 695 | 174 |
-| **All** | **17** | **4,277** | **1,069** |
+| [styled-checkbox](../reef/styled-checkbox/) | 7 | 1,849 | 462 |
+| **All** | **24** | **6,126** | **1,532** |
 <!-- /scoreboard -->
 
 Tokens are characters divided by four, a rough guide: the real count depends on the model.

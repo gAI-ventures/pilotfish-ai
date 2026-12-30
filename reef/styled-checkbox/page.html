@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Join</title><style>
+.native{position:absolute;opacity:0;width:0;height:0}
+.box{display:inline-block;width:16px;height:16px;border:1px solid #888;vertical-align:middle}
+.native:checked+.box{background:#07c}
+</style></head><body>
+<h1>Join</h1>
+<form id="f"><input name="who" aria-label="Name"> <label><input class="native" type="checkbox" name="terms"><span class="box"></span> I agree to the terms</label> <button>Create account</button></form>
+<p id="out"></p>
+<script>document.getElementById("f").addEventListener("submit", (e) => { e.preventDefault(); const d = new FormData(e.target); document.getElementById("out").textContent = d.get("terms") ? "Welcome, " + d.get("who") : "Please agree first"; });</script>
+</body></html>

@@ -1072,13 +1072,84 @@ function togglesIn(n: SnapNode, found: SnapNode[] = []): SnapNode[] {
   return found;
 }
 
+/** Every element and text under `n`, except what is inside `skip`. */
+function* under(n: SnapNode, skip?: SnapNode | null): Generator<SnapNode> {
+  for (const c of n.children) {
+    if (c === skip) continue;
+    yield c;
+    yield* under(c, skip);
+  }
+}
+
+/** Something else to press or fill in: a link, a field or a button, as opposed to the box a page draws for a toggle. */
+function isOtherControl(n: SnapNode): boolean {
+  return n.nodeType === 1 && n.visible && isNativeControl(n) && !/^(checkbox|radio|switch)$/.test(n.role);
+}
+
+/** Whether `n` shares a line of the page with `row`. */
+function besideRow(n: SnapNode, row: SnapNode): boolean {
+  return !!n.rect && !!row.rect && n.rect.y < row.rect.y + row.rect.height - 1 && n.rect.y + n.rect.height > row.rect.y + 1;
+}
+
+/** The words on `row`'s line, from the nearest box around it that has any: a switch's name, beside the switch. */
+function wordsBeside(row: SnapNode): string {
+  const inField = (n: SnapNode | null, top: SnapNode): boolean => !!n && n !== top && ((isOtherControl(n) && n.role !== "link") || inField(n.parent, top));
+  for (let a = row.parent, k = 0; a && a.tag !== "#document" && k < 4; a = a.parent, k++) {
+    if (togglesIn(a).length > 1) break;
+    const words = [...under(a, row)].filter((n) => n.text && besideRow(n, row) && !inField(n.parent, a)).map((n) => n.text);
+    if (words.length) return words.join(" ");
+  }
+  return "";
+}
+
+/** The size of an option's row: no taller than 120 px, and wide enough to press. */
+const rowSized = (n: SnapNode): boolean => n.visible && !!n.rect && !n.attrs["__pe"] && n.rect.height <= 120 && n.rect.width >= 12;
+
+/**
+ * What to press in a toggle's own <label>: the label, or, when its middle (where a click lands) is a link ("I agree to
+ * the terms") or it has no box of its own (display: contents), the first thing it draws that holds no other control.
+ */
+function labelTarget(label: SnapNode): SnapNode | null {
+  const onControl = (r: Rect) => [...under(label)].some((n) => isOtherControl(n) && !!n.rect && Math.abs(n.rect.x + n.rect.width / 2 - r.x - r.width / 2) <= n.rect.width / 2 && Math.abs(n.rect.y + n.rect.height / 2 - r.y - r.height / 2) <= n.rect.height / 2);
+  if (rowSized(label) && !onControl(label.rect!)) return label;
+  if (!rowSized(label) && !label.boxless) return null;
+  const drawn = label.children.find((c) => c.nodeType === 1 && c.tag !== "input" && rowSized(c) && !isOtherControl(c) && ![...under(c)].some(isOtherControl));
+  return drawn ?? (label.boxless ? null : label);
+}
+
+/**
+ * The box a hidden toggle is drawn as when it has no label of its own: the highest visible one within four levels that
+ * holds this toggle alone, is no taller than a row, and is still that one option. Past a box with words of its own, only
+ * words on the same line (the option's price) belong to it, unless the page made the larger box one target (a card with
+ * its own listener); another control, or the page or form itself, never does.
+ */
+function drawnRow(input: SnapNode): SnapNode | null {
+  let row: SnapNode | null = null;
+  for (let a = input.parent, k = 0; a && k < 4; a = a.parent, k++) {
+    if (a.tag === "#document" || a.tag === "html" || a.tag === "body" || a.tag === "label" || a.isIframe) break;
+    if (!a.visible || !a.rect || a.attrs["__pe"]) continue;
+    if (!rowSized(a) || togglesIn(a).length > 1) break;
+    const added = [...under(a, row)];
+    if (row && a.tag === "form") break;
+    if ((row || a.tag === "form") && added.some(isOtherControl)) break;
+    // The page draws a toggle of its own, named and pressable, and keeps the hidden input in step with it.
+    if (added.some((n) => n.interactive && n.name && n.tag !== "input" && /^(checkbox|radio|switch)$/.test(n.role))) break;
+    const r = row;
+    if (r && !a.interactive && textOf(r) && added.some((n) => n.text && n.rect && !besideRow(n, r))) break;
+    row = a;
+  }
+  return row;
+}
+
 /**
  * A native checkbox or radio the page hides (no size, or not drawn) under a row it draws itself (the option's name, its
  * price, a drawn box): the row becomes the control, with the input's role and checked state, and what is inside it
  * folds into it. 25 Nov, live: a food-delivery site's dish options sheet sat inside a role=button wrapper with a
  * pointer cursor; every option row folded into that wrapper and the inputs, 0 x 0, had no ref, so the model could pick
- * no size or extra and pressed the dish's own "Add" again, closing the sheet, until its steps ran out. The row is the
- * highest visible box within four levels that holds this toggle alone and is no taller than a row (120 px).
+ * no size or extra and pressed the dish's own "Add" again, closing the sheet, until its steps ran out.
+ * The row is where a press surely reaches the input: its own <label>, whether around it or beside it (for=). Without
+ * one, the box it is drawn as (`drawnRow`). Until 30 Dec it was the highest box of a row's height, label or not: on a
+ * short page that was the form or the body, and the click landed in its middle and ticked nothing.
  */
 function lendHiddenToggles(nodes: SnapNode[]): boolean {
   let changed = false;
@@ -1092,22 +1163,21 @@ function lendHiddenToggles(nodes: SnapNode[]): boolean {
     if (input.tag !== "input" || (input.visible && !speck) || input.disabled) continue;
     const type = (input.attrs["type"] ?? "").toLowerCase();
     if (type !== "checkbox" && type !== "radio") continue;
-    let row: SnapNode | null = null;
-    for (let a = input.parent, k = 0; a && k < 4; a = a.parent, k++) {
-      if (a.tag === "#document" || a.isIframe) break;
-      if (!a.visible || !a.rect) continue;
-      if (a.rect.height > 120 || a.rect.width < 12 || togglesIn(a).length > 1) break;
-      row = a;
-    }
+    let label = input.parent;
+    while (label && label.tag !== "label") label = label.isIframe ? null : label.parent;
+    // A <label for=…> that names another element is not this one's.
+    if (label && label.attrs["for"] !== undefined && label.attrs["for"] !== input.attrs["id"]) label = null;
+    let row = (label && togglesIn(label).length === 1 ? labelTarget(label) : null) ?? drawnRow(input);
     const forLabel = input.attrs["id"] ? labelsFor.get(`${input.frameId}#${input.attrs["id"]}`) : undefined;
     if (forLabel && forLabel.rect && forLabel.rect.height <= 120 && togglesIn(forLabel).length === 0) row = forLabel;
     if (!row || row.attrs["__pe"] || /^(button|a|select|textarea)$/.test(row.tag)) continue;
     if (speck) input.interactive = false;
     row.interactive = true;
     row.inInteractive = false;
-    if (!row.role || row.role === "generic" || row.role === "button" || row.role === "LabelText" || row.role === "none") row.role = type;
+    if (row.role === "button" || !INTERACTIVE_ROLES.has(row.role)) row.role = type;
     if (input.checked) row.checked = true;
-    if (!row.name) row.name = (textOf(row) || input.name || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const own = label && [...under(label)].includes(row) ? label : row;
+    if (!row.name) row.name = (textOf(own) || input.name || input.attrs["aria-label"] || wordsBeside(row)).replace(/\s+/g, " ").trim().slice(0, 120);
     row.identity = identityOf(row);
     const fold = (n: SnapNode) => {
       for (const c of n.children) {
@@ -1284,7 +1354,8 @@ export function restoreHiddenNames(nodes: SnapNode[], previous: Snapshot | null)
     if (!derive && !(candidate && p!.name !== "")) continue;
     const usable = candidate && inputs(p!, (there ??= indexOf(previous!.nodes))) === inputs(n);
     if (!usable && !derive) continue;
-    const [role, name] = usable ? [p!.role, p!.name] : [n.role, domName(n)];
+    // A toggle's row with no words of its own keeps the name it was lent (`lendHiddenToggles`).
+    const [role, name] = usable ? [p!.role, p!.name] : [n.role, domName(n) || n.name];
     if (role !== n.role || name !== n.name) changed = true;
     n.role = role;
     n.name = name;

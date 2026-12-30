@@ -18,5 +18,9 @@
   "shadow-checkout": {
     "calls": 3,
     "chars": 695
+  },
+  "styled-checkbox": {
+    "calls": 7,
+    "chars": 1849
   }
 }

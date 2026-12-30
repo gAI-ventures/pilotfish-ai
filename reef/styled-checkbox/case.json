@@ -1,0 +1,11 @@
+{
+  "title": "The checkbox is a drawn box on a short form",
+  "by": "pilotfish",
+  "why": "The real checkbox has no size and its label draws the box, on a form so short that the whole form looks like the checkbox's row.",
+  "steps": [
+    { "type": "Name", "text": "Ada" },
+    { "click": "I agree to the terms" },
+    { "click": "Create account" }
+  ],
+  "expect": "Welcome, Ada"
+}
