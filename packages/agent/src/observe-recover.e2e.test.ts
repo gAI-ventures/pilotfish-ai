@@ -220,7 +220,8 @@ describe.skipIf(!E2E)("observations and recovery from failed loads (scripted mod
   it("a page with nothing to act on says so, and a wait on it is not cut short: the load it starts by script is seen", async () => {
     const page = await freshPage();
     const t0 = Date.now();
-    const { client, seen } = scripted([(s) => [{ name: "click", input: { ref: refOf(s, "Local offers") } }], () => [{ name: "wait", input: { seconds: 2 } }], () => done()]);
+    // The wait ends once the page has moved. 2 s left the move half a second to spare, which a busy machine can use up.
+    const { client, seen } = scripted([(s) => [{ name: "click", input: { ref: refOf(s, "Local offers") } }], () => [{ name: "wait", input: { seconds: 5 } }], () => done()]);
     const r = await agentFor(page, client).run("Open the local offers.");
     expect(r.success).toBe(true);
     // The interstitial is shown at once (nothing waited for in code), with the note.

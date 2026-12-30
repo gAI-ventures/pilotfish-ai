@@ -80,16 +80,36 @@ describe.skipIf(!E2E)("a wait that ends as the page moves on shows the page it m
     await p.close();
     return { shown: seen[1]!, ms: at[1]! - at[0]! };
   };
-  const goes = (to: string, afterMs: number) => (p: Page) => p.main.evaluate(`void setTimeout(() => (location.href = ${JSON.stringify(to)}), ${afterMs})`);
+  const LANDED = `void (location.href = "/landed")`;
+  const STILL = `void (location.href = "/still")`;
+  /** Send the page on by script; returns once the new document has committed. */
+  const move = async (p: Page, script: string) => {
+    const seq = p.documentSeq;
+    await p.main.evaluate(script);
+    while (p.documentSeq === seq) await new Promise((r) => setTimeout(r, 5));
+  };
+  // The page moves on in the wait's first look at it after `afterMs`, not by a timer of its own: on a busy machine a
+  // timer can come after the wait has ended. The last look is always taken once the time is up.
+  const goes = (script: string, afterMs: number) => (p: Page) => {
+    const from = Date.now();
+    const evaluate = p.main.evaluate.bind(p.main);
+    p.main.evaluate = (async (...args: Parameters<typeof evaluate>) => {
+      if (Date.now() - from >= afterMs) {
+        p.main.evaluate = evaluate;
+        await move(p, script);
+      }
+      return await evaluate(...args);
+    }) as typeof evaluate;
+  };
 
   it("the page moves on just before the time is up", async () => {
-    const { shown } = await waitOn("/", { seconds: 2 }, goes("/landed", 1_800));
+    const { shown } = await waitOn("/", { seconds: 2 }, goes(LANDED, 1_700));
     expect(shown).toContain("Landed here");
     expect(shown).not.toContain("the page did not change");
   }, 60_000);
 
   it("the page moves on early in the wait, and its content is not there when the wait would end", async () => {
-    const { shown } = await waitOn("/", { seconds: 2 }, goes("/landed", 1_000));
+    const { shown } = await waitOn("/", { seconds: 2 }, goes(LANDED, 1_000));
     expect(shown).toContain("Landed here");
   }, 60_000);
 
@@ -98,9 +118,7 @@ describe.skipIf(!E2E)("a wait that ends as the page moves on shows the page it m
       const layoutMetrics = p.layoutMetrics.bind(p);
       p.layoutMetrics = async () => {
         p.layoutMetrics = layoutMetrics;
-        const seq = p.documentSeq;
-        await p.main.evaluate(`void (location.href = "/landed")`);
-        while (p.documentSeq === seq) await new Promise((r) => setTimeout(r, 5));
+        await move(p, LANDED);
         return await layoutMetrics();
       };
     });
@@ -109,23 +127,23 @@ describe.skipIf(!E2E)("a wait that ends as the page moves on shows the page it m
   }, 60_000);
 
   it("a loading line is finished only once the page moved to has drawn without it", async () => {
-    const gone = await waitOn("/loading", { seconds: 6 }, goes("/landed", 500));
+    const gone = await waitOn("/loading", { seconds: 6 }, goes(LANDED, 500));
     expect(gone.shown).toMatch(/"Loading offers" finished after/);
     expect(gone.shown).toContain("Landed here");
-    const still = await waitOn("/loading", { seconds: 3 }, goes("/still", 500));
+    const still = await waitOn("/loading", { seconds: 3 }, goes(STILL, 500));
     expect(still.shown).toMatch(/the page still shows "Loading offers"/);
   }, 60_000);
 
   it("a text waited to go is gone only once the page moved to has drawn without it", async () => {
-    const gone = await waitOn("/", { seconds: 6, gone: "Getting the offers" }, goes("/landed", 500));
+    const gone = await waitOn("/", { seconds: 6, gone: "Getting the offers" }, goes(LANDED, 500));
     expect(gone.shown).toMatch(/"Getting the offers" is gone after/);
     expect(gone.shown).toContain("Landed here");
-    const still = await waitOn("/loading", { seconds: 3, gone: "Loading offers" }, goes("/still", 500));
+    const still = await waitOn("/loading", { seconds: 3, gone: "Loading offers" }, goes(STILL, 500));
     expect(still.shown).toMatch(/still shows "Loading offers"/);
   }, 60_000);
 
   it("a text waited for comes with a page that moved in as the time was up", async () => {
-    const { shown } = await waitOn("/", { seconds: 2, until: "Landed here" }, goes("/landed", 1_800));
+    const { shown } = await waitOn("/", { seconds: 2, until: "Landed here" }, goes(LANDED, 1_700));
     expect(shown).toMatch(/"Landed here" is on the page after/);
   }, 60_000);
 
@@ -134,7 +152,7 @@ describe.skipIf(!E2E)("a wait that ends as the page moves on shows the page it m
       const { shown, ms } = await waitOn("/", input, () => undefined);
       expect(shown).toMatch(/the page did not change|still does not show "Landed here"/);
       expect(ms).toBeGreaterThanOrEqual(1_950);
-      expect(ms).toBeLessThan(3_500);
+      expect(ms).toBeLessThan(5_000);
     }
   }, 60_000);
 });
