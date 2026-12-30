@@ -1,6 +1,6 @@
 {
   "name": "@gaiventures/pilotfish-mcp",
-  "version": "0.1.179",
+  "version": "0.1.180",
   "mcpName": "io.github.gAI-ventures/pilotfish",
   "title": "pilotfish (local)",
   "description": "Browser automation MCP: a real Chrome for any AI agent, 72% fewer tokens than Playwright MCP. Free."
