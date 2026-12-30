@@ -18,7 +18,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@pilotfish/agent": "0.0.1",
     "@pilotfish/browser": "0.0.1",
     "@pilotfish/interrupts": "0.0.1",
