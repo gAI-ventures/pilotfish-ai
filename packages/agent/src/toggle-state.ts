@@ -5,14 +5,14 @@
 export interface ToggleState {
   /** null: neither an input nor an aria-checked was found, so the page does not say. */
   on: boolean | null;
-  /** A native radio: a click never turns it off. */
+  /** A radio: a click is not expected to turn it off. */
   radio: boolean;
 }
 
 /**
- * Runs in the page, on the ref's element: the input itself, its label's own control, the one native toggle inside it
- * (open shadow roots too), else its aria-checked. A box drawn inside a label is read through that label, unless it says
- * its own state or the label is around several toggles.
+ * Runs in the page, on the ref's element: the input itself, else the element's own aria-checked (an input inside it may
+ * not be kept in step), else its label's control or the one native toggle inside it (open shadow roots too). A box drawn
+ * inside a label is read through that label, unless the label is around several toggles.
  */
 export const TOGGLE_STATE = `function(){
   const el = this.nodeType === 1 ? this : this.parentElement;
@@ -31,11 +31,11 @@ export const TOGGLE_STATE = `function(){
     return found.length === 1 ? found[0] : null;
   };
   if (!el) return { on: null, radio: false };
+  if (native(el)) return { on: el.checked, radio: el.type === 'radio' };
   const aria = el.getAttribute('aria-checked');
-  const around = aria === null && el.localName !== 'label' ? el.closest('label') : null;
-  const box = native(el) ? el
-    : el.localName === 'label' && native(el.control) ? el.control
+  if (aria === 'true' || aria === 'false') return { on: aria === 'true', radio: el.getAttribute('role') === 'radio' };
+  const around = el.localName !== 'label' ? el.closest('label') : null;
+  const box = el.localName === 'label' && native(el.control) ? el.control
     : only(el) || (around && native(around.control) && inside(around, []).length < 2 ? around.control : around && only(around));
-  if (box) return { on: box.checked, radio: box.type === 'radio' };
-  return { on: aria === null ? null : aria === 'true', radio: false };
+  return box ? { on: box.checked, radio: box.type === 'radio' } : { on: null, radio: false };
 }`;

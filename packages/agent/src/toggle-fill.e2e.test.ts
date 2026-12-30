@@ -13,6 +13,9 @@ const E2E = process.env.PILOTFISH_E2E === "1";
 const HIDE = "position:absolute;opacity:0;width:0;height:0";
 const BOX = `<span style="display:inline-block;width:16px;height:16px;border:1px solid"></span>`;
 const native = (type: string, on: boolean, style = HIDE) => `<input type="${type}" id="t" style="${style}"${on ? " checked" : ""}>`;
+/** A toggle that says its own state; an input in it is not kept in step. */
+const own = (role: string, on: boolean, click: string, inner = "") => `<div id="t" role="${role}" tabindex="0" aria-checked="${on}" aria-label="Send me news" style="width:40px;height:20px;background:#ccc" onclick="this.setAttribute('aria-checked', ${click})">${inner}</div>`;
+const FLIP = "this.getAttribute('aria-checked') !== 'true'";
 /** A row that is no label turns its own input, as the page's script does. */
 const row = (type: string, on: boolean) => `<div onclick="const t = document.getElementById('t'); t.checked = t.type === 'radio' || !t.checked">${native(type, on)}${BOX} Send me news</div>`;
 
@@ -27,7 +30,9 @@ const LAYOUTS: Record<string, Layout> = {
   "a box in a label whose middle is a link": { html: (on) => `<label>${native("checkbox", on)}${BOX} Send me <a href="#news">the weekly news and every offer we have</a> now</label>` },
   "a checkbox the page does not hide": { html: (on) => `<label>${native("checkbox", on, "")} Send me news</label>`, plain: true },
   "a radio the page does not hide": { html: (on) => `<label>${native("radio", on, "")} Send me news</label>`, radio: true, plain: true },
-  "a switch with no input": { html: (on) => `<div id="t" role="switch" tabindex="0" aria-checked="${on}" aria-label="Send me news" style="width:40px;height:20px;background:#ccc" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') !== 'true')"></div>`, plain: true },
+  "a switch with no input": { html: (on) => own("switch", on, FLIP), plain: true },
+  "a switch whose input says the opposite": { html: (on) => own("switch", on, FLIP, `<input type="checkbox" hidden${on ? "" : " checked"}>`), plain: true },
+  "a radio with no input": { html: (on) => own("radio", on, "true"), radio: true },
 };
 // The input is in a closed shadow root: the page's scripts, and so the read, cannot see whether it is on.
 const CLOSED = `<label style="display:inline-block;width:400px;text-align:center"><x-tick style="float:left"></x-tick>Send me news</label><script>
@@ -117,7 +122,11 @@ describe.skipIf(!E2E)("filling a form with a toggle the page draws itself (e2e)"
     // One box among several says nothing of which toggle is its own.
     expect(await read(`<label><input type="checkbox" checked><input type="checkbox"><i id="r"></i></label>`, "#r")).toEqual(unknown);
     expect(await read(`<div id="r"><input type="checkbox" checked><input type="checkbox"></div>`, "#r")).toEqual(unknown);
-    // A switch that says its own state is not read through a label around it.
+    // What the element says of itself goes before an input inside or around it, in both directions.
+    expect(await read(`<div id="r" role="switch" aria-checked="true"><input type="checkbox" hidden>News</div>`, "#r")).toEqual(on);
+    expect(await read(`<div id="r" role="switch" aria-checked="false"><input type="checkbox" hidden checked>News</div>`, "#r")).toEqual({ on: false, radio: false });
+    expect(await read(`<div id="r" role="radio" aria-checked="true"><input type="checkbox" hidden>News</div>`, "#r")).toEqual({ on: true, radio: true });
+    expect(await read(`<div id="r" role="checkbox" aria-checked="mixed">News</div>`, "#r")).toEqual(unknown);
     expect(await read(`<label><input type="checkbox" checked><i id="r" role="switch" aria-checked="false"></i></label>`, "#r")).toEqual({ on: false, radio: false });
     expect(await read(`<div id="r" role="checkbox">News</div>`, "#r")).toEqual(unknown);
   }, 60_000);
