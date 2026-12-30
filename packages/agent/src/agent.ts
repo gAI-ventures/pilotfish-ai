@@ -82,6 +82,7 @@ import {
 } from "./interventions.js";
 import { asksForCode, asksSignInDetails, signInFields, callingCode, dialCodeIn, fitPhone, phoneCodeClash, isAuthPath, looksLikePhone, providerSite, readSignIn, SIGN_IN_WAY_USED_UP, signInHasForm, signInHowWords, signInPreference, signInUnclear, signsInThemselves, namesProvider, type SignInSeen, type SignInWay } from "./sign-in.js";
 import { asksAccountIdentifier, chooseSignInMethod, CODE_EXPIRED, codeInsteadControl, idRefusal, signInOpener, fieldTakes, IDENTIFIER_PLACEHOLDER, identifierFits, identifierMismatch, NEXT_CONTROL, NOT_NEXT, greetsSomeone, onePageOfEachKind, OTHER_WAYS, SECRET_NAME, sendsCode, SignInFlows, takesWords, unresolvedPlaceholders, wayControl, wordsIdentifier, type FieldTakes, type IdentifierKind } from "./sign-in-flow.js";
+import { TOGGLE_STATE, type ToggleState } from "./toggle-state.js";
 import { failureLines, isRetryLabel, RepeatFailures, repeatFailureNudge } from "./repeat-failure.js";
 import type { ElementHandle, InterruptInput, Interruption } from "@pilotfish/perception";
 
@@ -7680,8 +7681,12 @@ export class Agent {
         await this.page.settle({ fast: true, since: Date.now() });
       } else if (t.kind === "check") {
         const want = isTrue(t.text);
-        const is = await t.h.frame.callOnNode<boolean>(t.h.backendNodeId, "function(){ return 'checked' in this && (this.type === 'checkbox' || this.type === 'radio') ? !!this.checked : this.getAttribute('aria-checked') === 'true'; }");
-        if (is !== want) await this.page.click(t.h.frame, t.h.backendNodeId);
+        const { on } = await t.h.frame.callOnNode<ToggleState>(t.h.backendNodeId, TOGGLE_STATE);
+        // The page does not say: what the last look saw ticked is ticked, anything else is taken as not ticked.
+        if ((on ?? t.node?.checked === true) !== want) {
+          await this.page.click(t.h.frame, t.h.backendNodeId);
+          t.clicked = true;
+        }
       } else {
         await this.page.type(t.h.frame, t.h.backendNodeId, t.text, { clear: true, perKey, keyLast: !t.secret });
         const n = t.node;
@@ -7708,26 +7713,27 @@ export class Agent {
     const out: string[] = [];
     const n = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
     for (const t of targets) {
+      if (t.kind === "check") {
+        const is = await t.h.frame.callOnNode<ToggleState>(t.h.backendNodeId, TOGGLE_STATE).catch(() => null);
+        const want = isTrue(t.text);
+        if (!is) out.push(`${t.ref}: the field is gone`);
+        else if (is.on === null) out.push(`${t.ref}: whether it is checked cannot be read (it was ${t.clicked ? "clicked once" : "not clicked"}), so look at the page`);
+        // A radio cannot be unchecked by clicking it; "false" on a radio only means "not this one".
+        else if (is.on !== want && !(want === false && is.radio)) out.push(`${t.ref}: is ${is.on ? "checked" : "unchecked"}`);
+        continue;
+      }
       const got = await t.h.frame
-        .callOnNode<{ v: string[]; c: boolean | null }>(
+        .callOnNode<{ v: string[] }>(
           t.h.backendNodeId,
           `function(){
-            if (this instanceof HTMLSelectElement) { const o = this.selectedOptions[0]; return { v: o ? [o.label, o.value, o.textContent || ''] : [''], c: null }; }
-            if (this instanceof HTMLInputElement && (this.type === 'checkbox' || this.type === 'radio')) return { v: [], c: this.checked };
-            if (this.getAttribute && this.getAttribute('aria-checked') !== null) return { v: [], c: this.getAttribute('aria-checked') === 'true' };
-            if ('value' in this) return { v: [String(this.value)], c: null };
-            return { v: [this.innerText || ''], c: null };
+            if (this instanceof HTMLSelectElement) { const o = this.selectedOptions[0]; return { v: o ? [o.label, o.value, o.textContent || ''] : [''] }; }
+            if ('value' in this) return { v: [String(this.value)] };
+            return { v: [this.innerText || ''] };
           }`,
         )
         .catch(() => null);
       if (!got) {
         out.push(`${t.ref}: the field is gone`);
-        continue;
-      }
-      if (t.kind === "check") {
-        const want = isTrue(t.text);
-        // A radio cannot be unchecked by clicking it; "false" on a radio only means "not this one".
-        if (got.c !== want && !(want === false && t.node?.attrs["type"] === "radio")) out.push(`${t.ref}: is ${got.c ? "checked" : "unchecked"}`);
         continue;
       }
       const want = n(t.text);
@@ -11010,9 +11016,7 @@ export class Agent {
   /** Tick a checkbox unless it is ticked already (a second code on the same page must not untick it). */
   private async tick(ref: string, seen?: Snapshot): Promise<void> {
     const h = await this.handle(ref, seen);
-    const on = await h.frame
-      .callOnNode<boolean>(h.backendNodeId, "function(){ const el = this.nodeType === 1 ? this : this.parentElement; if (!el) return false; const box = el.matches('input[type=checkbox]') ? el : el.querySelector('input[type=checkbox]'); return box ? box.checked : el.getAttribute('aria-checked') === 'true'; }")
-      .catch(() => false);
+    const on = await h.frame.callOnNode<ToggleState>(h.backendNodeId, TOGGLE_STATE).then((t) => t.on === true).catch(() => false);
     if (on) return;
     // A styled box can sit under its label: a click on the element itself then.
     await this.page.click(h.frame, h.backendNodeId).catch(() => {
@@ -12269,6 +12273,8 @@ interface FillTarget {
   node?: SnapNode;
   h: { frame: Page["main"]; backendNodeId: number };
   secret: boolean;
+  /** A toggle this fill clicked. */
+  clicked?: boolean;
 }
 
 function isTrue(v: string): boolean {

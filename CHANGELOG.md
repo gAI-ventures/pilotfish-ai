@@ -11,3 +11,5 @@ Changes people using the packages will notice. Versions before this file are lis
   taken for the checkbox, and clicking it did nothing.
 - After a code, a sign-in or a bot check, the agent goes on from the page that follows once it has drawn. It could go on
   from an empty page still on its way, and take a refused code for an accepted one.
+- Filling a form reads a checkbox, radio or switch that a page draws itself from its real input. A box it had just ticked
+  was reported as unchecked and the form was not sent, and one already ticked could be unticked.
