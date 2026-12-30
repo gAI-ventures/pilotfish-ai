@@ -5,6 +5,8 @@ Changes people using the packages will notice. Versions before this file are lis
 
 ## Unreleased
 
+## @gaiventures/pilotfish-mcp 0.1.180
+
 - `pilotfish-mcp` now reports unknown options and invalid port numbers in one line on stderr and exits with code 2.
 
 ## @gaiventures/pilotfish-mcp 0.1.179
