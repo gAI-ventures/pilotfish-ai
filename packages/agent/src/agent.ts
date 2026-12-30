@@ -1104,6 +1104,8 @@ export type StepEvent =
        * its own sign-in buttons (`choices`, scrubbed), for the form under the result to offer.
        */
       signIn?: { ways: SignInWay[]; providers: string[]; choices?: string[] };
+      /** A sign-in asked by one page of a site whose other pages showed the person signed in: the session is not lost. */
+      stillSignedIn?: boolean;
     }
   | { type: "action"; name: ToolName; input: Record<string, unknown>; target?: TargetDesc; urlBefore: string; urlAfter: string; evidence?: ActionEvidence }
   /** A site answered the same failure message `times` times after reloads or redone steps; the model was told to stop retrying it. */
@@ -1580,6 +1582,10 @@ export function answeredBefore(question: string, answered: ReadonlyArray<{ quest
 
 export interface RunShared {
   signedIn: Set<string>;
+  /** Sites a page of this run showed the person signed in to ("Hello, Ada", "Sign out"), with the words. */
+  greeted?: Map<string, string>;
+  /** Of those, the ones whose page then asked to sign in again, told to the model once. */
+  askedAgain?: Set<string>;
   /** An input action (a click, typing, a form, a page's own tool) was taken in this run: data read before it may be out of date. */
   acted?: boolean;
   /** Each site's sign-in in this run (the way chosen, the identifier typed, a code on its way): `SignInFlows`. */
@@ -8080,6 +8086,10 @@ export class Agent {
     // 2.5 s away).
     let verified = true;
     if (c.category === "hard_block" && c.vendor === "human") ({ c, before, cur, verified } = await this.awaitWidget(c, before, cur));
+    if (c.category === "none") {
+      const hello = cur.nodes.map((n) => (n.visible ? (n.name || n.text || "").trim() : "")).find((t) => t && greetsSomeone(t));
+      if (hello) (this.shared.greeted ??= new Map()).set(siteOf(safeHost(before.url || cur.url || this.page.url)), clip(hello, 40));
+    }
     const out = await this.interruptionOn(c, before, cur, !verified);
     // Nothing in the way, and a code was given for this site a moment ago: the site's own failure message here is the
     // sign-in's answer, reloaded once.
@@ -8211,6 +8221,21 @@ export class Agent {
       // A list of ways to verify, nothing sent yet: the model picks one now, and what it leads to is handed over.
       event("left_to_model");
       return { note: this.wayChoiceNote(host, c) };
+    }
+    // One page of a site that showed the person signed in asks again (a security or settings page): not a lost session,
+    // and not a reason to ask them for a code when the answer is on pages already read. Once a site, never during a sign-in.
+    const hello = c.category === "login" && !c.signals.some((s) => s.startsWith("re-authentication step")) ? this.shared.greeted?.get(siteOf(host)) : undefined;
+    if (hello && !this.shared.askedAgain?.has(siteOf(host)) && !this.signingIn.has(siteOf(host))) {
+      (this.shared.askedAgain ??= new Set()).add(siteOf(host));
+      this.opts.onStep?.({ type: "interruption", category: c.category, vendor: c.vendor, needs: c.needs, handled: "left_to_model", host, signals: c.signals.slice(0, 8), stillSignedIn: true });
+      return {
+        note:
+          `${host} asks to sign in again for this page, but its other pages in this run showed the person signed in ("${this.secrets.scrub(hello)}"): that session is still there, and only this page asks. ` +
+          `Is what the task asks already on pages you read, or on another page of the site? Then do not sign in here: go back and finish from those pages. Never sign in again only to confirm or double-check something; where two pages differ, give both and say where each was shown. ` +
+          (this.opts.onIntervention || this.secrets.namesFor(host).length
+            ? `Only if the task itself needs what this page holds, call ask_user with kind "login", saying what it is needed for.`
+            : `If the task itself needs what this page holds, call done(success=false) saying so, with what you did find: no person is available to sign in.`),
+      };
     }
     if ((c.category === "login" || c.category === "http_auth") && this.secrets.namesFor(host).length) {
       event("credentials");

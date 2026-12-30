@@ -172,6 +172,11 @@ describe.skipIf(!E2E)("the harness-owned sign-in (scripted model)", () => {
         case "/acct":
           // A signed-out account page: its "sign in" and links that only name an account.
           return html(page("Your Account", `<a href="/id">Hello, sign in<br>Account &amp; Lists</a><h1>Your Account</h1><p><a href="/orders">Your Orders</a></p><p><a href="/security">Login &amp; security: edit login, name and mobile number</a></p><p><a href="/seller">Your seller account</a></p><p><a href="/close">Close your account</a></p>`));
+        // Signed in everywhere but on the security page, which asks again.
+        case "/me":
+          return html(page("Shop", `<header><a href="/me">Hello, Ada</a></header><h1>Your account</h1><p>Member: Grace Hopper</p><a href="/me/security">Login and security</a>`));
+        case "/me/security":
+          return html(page("Sign in", `<h1>Sign in</h1><form method="post" action="/me/security"><label>Email <input name="email" type="email"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>`));
         case "/puzzle":
           // A check after the sign-in: with ?login, beside the site's password form.
           return html(page("Just a moment", `<h1>One more step</h1><p>Move the piece into the gap.</p><canvas width="300" height="160" style="border:1px solid #888"></canvas>${url.searchParams.has("login") ? `<form method="post" action="/pass"><label for="u">Email</label><input id="u" name="who" type="email"><label for="p">Password</label><input id="p" name="password" type="password"><button>Sign in</button></form>` : ""}`));
@@ -371,6 +376,30 @@ describe.skipIf(!E2E)("the harness-owned sign-in (scripted model)", () => {
       expect(/sign in there/.test(asked[0]!.message)).toBe(!!c.login);
       await p.close();
     }, 60_000);
+
+  it("one page asking a signed-in person to sign in again is not a lost session: the model is told once, and asks only if the task needs that page", async () => {
+    for (const greeted of [true, false]) {
+      reset();
+      const p = await browser.newPage();
+      const asked: InterventionRequest[] = [];
+      const events: Array<{ handled: string; stillSignedIn?: boolean }> = [];
+      const go = (path: string) => [{ name: "navigate", input: { url: `${origin}${path}` } }];
+      const { client, seen } = scripted((_s, turn) => (turn === 0 ? go(greeted ? "/me" : "/puzzle") : turn === 1 ? go("/me/security") : turn === 2 ? go(greeted ? "/me" : "/puzzle") : turn === 3 ? go("/me/security") : done("Ada in the header, Grace Hopper on the account page")));
+      const r = await agentFor(p, client, {
+        onIntervention: async (req: InterventionRequest) => (asked.push(req), { status: "cancel" as const }),
+        onStep: (e: { type: string; category?: string; handled?: string; stillSignedIn?: boolean }) => void (e.type === "interruption" && e.category === "login" && events.push(e as never)),
+      } as never).run("tell me the name on my account");
+      expect(r.success).toBe(true);
+      expect(asked).toEqual([]);
+      const again = seen.filter((s) => /asks to sign in again for this page, but its other pages in this run showed the person signed in \("Hello, Ada"\)/.test(s));
+      expect(again).toHaveLength(greeted ? 1 : 0);
+      expect(events.filter((e) => e.stillSignedIn)).toHaveLength(greeted ? 1 : 0);
+      // Met again: the usual sign-in note.
+      expect(events.at(-1)).toMatchObject({ handled: "left_to_model" });
+      expect(events.at(-1)!.stillSignedIn).toBeUndefined();
+      await p.close();
+    }
+  }, 90_000);
 
   it("a page with only other people's sign-ins: none is pressed, and only those are offered", async () => {
     reset();
