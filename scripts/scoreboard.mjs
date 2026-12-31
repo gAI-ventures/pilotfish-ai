@@ -7,7 +7,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { draw, stale } from "./readme-art.mjs";
 
 /**
  * Growth a page may show before the check fails: 2%, plus 200 characters (about 50 tokens). The fixed part is there
@@ -48,8 +47,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     writeFileSync(file, `${JSON.stringify(sorted, null, 2)}\n`);
     const text = readFileSync(doc, "utf8");
     writeFileSync(doc, text.replace(/<!-- scoreboard -->[\s\S]*<!-- \/scoreboard -->/, () => `<!-- scoreboard -->\n${table(sorted)}\n<!-- /scoreboard -->`));
-    draw(); // the reef's board in the README has a level a page
-    console.log("Updated reef/scoreboard.json, docs/SCOREBOARD.md and the README's pictures");
+    console.log("Updated reef/scoreboard.json and docs/SCOREBOARD.md");
   } else {
     const before = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
     const r = compare(before, now);
@@ -57,9 +55,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (const s of r.better) console.log(`Cheaper: ${s} ${before[s].chars} -> ${now[s].chars} characters, ${before[s].calls} -> ${now[s].calls} calls`);
     for (const s of r.worse) console.error(`Dearer: ${s} ${before[s].chars} -> ${now[s].chars} characters, ${before[s].calls} -> ${now[s].calls} calls`);
     if (r.added.length || r.gone.length) console.error(`Not in step with reef/scoreboard.json (new: ${r.added.join(", ") || "none"}; gone: ${r.gone.join(", ") || "none"}).`);
-    const old = stale();
-    if (old.length) console.error(`Out of date: ${old.map((f) => `assets/readme/${f}`).join(", ")}.`);
-    if (r.worse.length || r.added.length || r.gone.length || old.length) {
+    if (r.worse.length || r.added.length || r.gone.length) {
       console.error("If that is intended, run `npm run reef:update` and say why in the pull request.");
       process.exit(1);
     }

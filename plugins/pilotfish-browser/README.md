@@ -1,6 +1,13 @@
 # pilotfish browser
 
-[![pilotfish: a browser for your agent, in half the steps](../../assets/readme/hero.svg)](https://pilotfish.gai.ventures)
+<a href="https://pilotfish.gai.ventures">
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../assets/readme/hero-dark-phone.svg">
+  <source media="(max-width: 600px)" srcset="../../assets/readme/hero-phone.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="../../assets/readme/hero-dark.svg">
+  <img alt="pilotfish: a browser for your agent, in half the steps" src="../../assets/readme/hero.svg" width="100%">
+</picture>
+</a>
 
 A plugin for Claude Code and Cursor that adds pilotfish's open MCP server (`@gaiventures/pilotfish-mcp`): a real
 Google Chrome on your own computer that your agent drives through the `browser_*` tools. It opens pages, clicks,
