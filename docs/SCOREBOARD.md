@@ -1,6 +1,6 @@
 # Token scoreboard
 
-An agent pays for every character a browser tool returns. This is what each page in [the reef](../reef/README.md) costs
+An agent pays for every character a browser tool returns. This is what each page in [`reef/`](../reef/README.md) costs
 from opening it to finishing its steps, measured on every pull request in a real Chrome with no model involved.
 
 <!-- scoreboard -->

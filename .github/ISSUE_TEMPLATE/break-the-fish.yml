@@ -1,10 +1,10 @@
-name: Break the fish
-description: A page pilotfish could not get through
+name: A page pilotfish can't get through
+description: It becomes a test with your name on it
 labels: ["reef", "triage"]
 body:
   - type: markdown
     attributes:
-      value: Thank you. A good catch becomes a permanent test with your name on it. Please leave out passwords and personal data.
+      value: Thank you. Your page becomes a permanent test. Please leave out passwords and personal data.
   - type: textarea
     id: hard
     attributes:

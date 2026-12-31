@@ -70,7 +70,7 @@ AssistantBench. Their numbers, as they posted them ([source](https://github.com/
 
 ## Why pilotfish
 
-![Look: the screen in view as a short outline. Act: click a ref. Prove: only what changed comes back](https://raw.githubusercontent.com/gAI-ventures/pilotfish-ai/main/assets/readme/loop-light.svg)
+![Look: the screen in view as a short outline. Act: by ref, refused if covered. Check: only what changed comes back](https://raw.githubusercontent.com/gAI-ventures/pilotfish-ai/main/assets/readme/loop-light.svg)
 
 - **It clicks what it means to.** Tools act on refs from the page (`browser_click {ref: "e12"}`). If the element
   is covered, gone or off screen, the click is refused instead of landing on the wrong thing, and every action

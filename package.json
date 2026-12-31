@@ -30,8 +30,7 @@
     "package": "node packages/mcp/scripts/package.mjs && node packages/mcp-managed/scripts/package.mjs && node packages/sdk/scripts/package.mjs",
     "clean": "rm -rf packages/*/dist packages/*/tsconfig.tsbuildinfo packages/*/npm-package",
     "reef": "node scripts/e2e.mjs reef",
-    "reef:update": "node scripts/e2e.mjs reef --update",
-    "readme:art": "node scripts/readme-art.mjs"
+    "reef:update": "node scripts/e2e.mjs reef --update"
   },
   "devDependencies": {
     "@types/node": "^25.9.13",

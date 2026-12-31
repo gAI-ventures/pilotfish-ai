@@ -4,9 +4,7 @@ pilotfish's browser core is developed here, in the open. Pull requests are revie
 
 ## Good first steps
 
-Each of these is a quest with a [rank](reef/README.md#ranks) at the end.
-
-- **[Break the fish](reef/README.md):** send a page pilotfish cannot get through. No fix needed.
+- **[Send a page pilotfish cannot get through](reef/README.md).** No fix needed.
 - Issues labelled [good first issue](https://github.com/gAI-ventures/pilotfish-ai/labels/good%20first%20issue).
 - Fix something in the docs that confused you.
 
@@ -21,7 +19,7 @@ Node 22 or later and Google Chrome.
 npm ci
 npm run build
 npm test           # unit tests
-npm run reef       # the reef, in a real Chrome
+npm run reef       # the hard pages, in a real Chrome
 npm run test:e2e   # every browser test (slower)
 ```
 
@@ -34,7 +32,6 @@ npm run test:e2e   # every browser test (slower)
 3. Fix the general problem, not one site: no real site names or special cases in code, comments or tests.
 4. For a change to a tool, its inputs or a setting, update the tables in `packages/mcp/README.npm.md`. The package build
    checks them.
-   The README's pictures are drawn by `npm run readme:art`; `npm run reef:update` redraws the reef's board.
 5. For a change users will notice, add a line under "Unreleased" in [CHANGELOG.md](CHANGELOG.md).
 6. Sign off each commit with `git commit -s`. It certifies the [Developer Certificate of Origin](https://developercertificate.org):
    you wrote the change, or have the right to submit it under this repository's MIT license.
