@@ -31,7 +31,7 @@ and it runs on your own computer.
 
 ![Claude Code uses pilotfish to find the cheapest pliers in a practice shop, puts two in the cart and reads the total: 12 tool calls, about 3,300 tokens, 39.8 seconds](assets/readme/demo.webp)
 
-<sub>A real run, recorded on 30 Dec 2026: Claude Code with Sonnet in a [practice shop](https://practicesoftwaretesting.com), at 2× speed. The pointer and the panels around the page were added afterwards, and the prompt is shortened. Tokens are what the browser tools returned, counted as characters divided by four.</sub>
+<sub>A real run, recorded on 30 Dec 2026: Claude Code with Sonnet in a [practice shop](https://practicesoftwaretesting.com), at 2× speed. It starts when the shop opens, 11 seconds after the prompt. The pointer and the panels around the page were added afterwards, and the prompt is shortened. Tokens are what the browser tools returned, counted as characters divided by four.</sub>
 
 ## Install
 
@@ -118,14 +118,14 @@ To let it open pages on your own machine, such as `localhost:3000`, add `-e PILO
 
 ## How it works
 
+**The agent reads an outline.** Everything it can use has a short ref. The picture is from the run above, with one long link shortened.
+
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/look-dark-phone.webp">
   <source media="(max-width: 600px)" srcset="assets/readme/look-light-phone.webp">
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/look-dark.webp">
   <img alt="On the left, a shop page as you see it, with a label on each checkbox and product. On the right, the text pilotfish gives the agent for the same page, where each of them has the same ref, such as e34 for Pliers." src="assets/readme/look-light.webp" width="100%">
 </picture>
-
-**The agent reads an outline.** Everything it can use has a short ref. The picture is from the run above, with one long link shortened.
 
 **It acts by ref, and gets back what changed.** This is the whole answer after it pressed "+" on the product page:
 
